@@ -1,0 +1,153 @@
+---
+import { CORE_STACK, STACK_LEDGER } from "../data/profile";
+import { PIXEL_STACK_ICONS, PIXEL_STACK_VIEWBOX } from "../data/pixelStackIcons";
+
+const totalTools = STACK_LEDGER.reduce((sum, row) => sum + row.items.length, 0);
+---
+
+<section id="tools" class="band" aria-labelledby="tools-heading">
+  <div class="band-aside">
+    <h2 id="tools-heading" class="section-label">Stack</h2>
+    <span
+      id="stack-proof-hint"
+      class="writing-tag stack-proof-hint"
+      data-default-hint="10 core · hover categories"
+      aria-live="polite"
+    >
+      10 core · hover categories
+    </span>
+  </div>
+
+  <div class="band-body">
+    <ul id="stack-core-grid" class="stack-core-grid" aria-label="Core technologies">
+      {
+        CORE_STACK.map((item) => (
+          <li
+            class="stack-core-item"
+            tabindex="0"
+            data-stack-icon={item.id}
+            data-stack-proof={item.proof}
+          >
+            <svg
+              class="stack-core-icon"
+              viewBox={PIXEL_STACK_VIEWBOX}
+              width="30"
+              height="30"
+              shape-rendering="crispEdges"
+              aria-hidden="true"
+            >
+              <path fill="currentColor" d={PIXEL_STACK_ICONS[item.id]} />
+            </svg>
+            <span class="stack-core-name">{item.name}</span>
+          </li>
+        ))
+      }
+    </ul>
+
+    <div id="stack-drawer-zone" class="stack-drawer-zone">
+      <div
+        class="stack-cat-strip"
+        role="group"
+        aria-label="Browse full stack by category"
+      >
+        <button
+          type="button"
+          class="stack-cat-btn stack-cat-btn-all"
+          data-stack-cat="all"
+          data-stack-hint={`All · ${totalTools} tools across 6 areas`}
+          aria-expanded="false"
+          aria-controls="stack-drawer"
+        >
+          <span>All</span>
+          <svg
+            class="stack-chevron"
+            viewBox="0 0 10 10"
+            width="9"
+            height="9"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="2 3.5 5 6.5 8 3.5" />
+          </svg>
+        </button>
+
+        {
+          STACK_LEDGER.map((row) => (
+            <button
+              type="button"
+              class="stack-cat-btn"
+              data-stack-cat={row.id}
+              data-stack-icons={row.coreIcons.join(",")}
+              data-stack-hint={`${row.category} · ${row.items.length} tools`}
+              aria-expanded="false"
+              aria-controls="stack-drawer"
+            >
+              <span>{row.category}</span>
+              <svg
+                class="stack-chevron"
+                viewBox="0 0 10 10"
+                width="9"
+                height="9"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="2 3.5 5 6.5 8 3.5" />
+              </svg>
+            </button>
+          ))
+        }
+      </div>
+
+      <div id="stack-drawer" class="stack-drawer">
+        <div class="stack-drawer-inner">
+          <div class="stack-drawer-content">
+            {
+              STACK_LEDGER.map((row) => (
+                <div class="stack-single-panel" data-stack-panel={row.id} hidden>
+                  <p class="stack-single-list">
+                    {row.items.map((skill, idx) => (
+                      <Fragment>
+                        {skill}{idx < row.items.length - 1 && (<><span class="stack-sep" aria-hidden="true">&nbsp;·</span>{" "}</>)}
+                      </Fragment>
+                    ))}
+                  </p>
+                </div>
+              ))
+            }
+
+            <div class="stack-all-panel" data-stack-panel="all" hidden>
+              <dl class="stack-ledger" aria-label="Full technical skills">
+                {
+                  STACK_LEDGER.map((row) => (
+                    <div class="stack-ledger-row">
+                      <dt>{row.category}</dt>
+                      <dd>
+                        {row.items.map((skill, idx) => (
+                          <Fragment>
+                            {skill}{idx < row.items.length - 1 && (<><span class="stack-sep" aria-hidden="true">&nbsp;·</span>{" "}</>)}
+                          </Fragment>
+                        ))}
+                      </dd>
+                    </div>
+                  ))
+                }
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import "../scripts/stack-band";
+</script>

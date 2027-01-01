@@ -1,0 +1,109 @@
+---
+import { EDUCATION, EXPERIENCE } from "../data/profile";
+import { renderInlineMarkup } from "../utils/inlineFormat";
+---
+
+<section id="experience" class="band" aria-labelledby="tab-experience">
+  <div class="band-aside exp-aside">
+    <div class="exp-tabs" role="tablist" aria-label="Experience and education">
+      <button
+        type="button"
+        role="tab"
+        id="tab-experience"
+        class="exp-tab is-active"
+        data-exp-tab="experience"
+        aria-selected="true"
+        aria-controls="panel-experience"
+      >Experience</button>
+      <span class="exp-tab-sep" aria-hidden="true">/</span>
+      <button
+        type="button"
+        role="tab"
+        id="tab-education"
+        class="exp-tab"
+        data-exp-tab="education"
+        aria-selected="false"
+        aria-controls="panel-education"
+        tabindex="-1"
+      >Education</button>
+    </div>
+    <span id="exp-count-hint" class="writing-tag">3 engineering roles</span>
+  </div>
+
+  <div class="band-body">
+    <div class="exp-stage" data-exp-stage>
+      <!-- EXPERIENCE PANEL -->
+      <div
+        id="panel-experience"
+        class="exp-panel is-active"
+        role="tabpanel"
+        aria-labelledby="tab-experience"
+        data-exp-panel="experience"
+      >
+        <dl class="timeline timeline--threaded">
+          {
+            EXPERIENCE.map((item, idx) => (
+              <div
+                class={`timeline-row${item.current ? " is-current-role" : ""}`}
+                style={`--row-i: ${idx};`}
+              >
+                <dt>{item.period}</dt>
+                <dd>
+                  <div class="timeline-heading">
+                    <strong>{item.organization}</strong>
+                    <span class="timeline-dot" aria-hidden="true">·</span>
+                    <span class="timeline-meta">{item.roleMeta}</span>
+                  </div>
+                  <p>
+                    <Fragment set:html={renderInlineMarkup(item.description)} />
+                    {item.link && (
+                      <>
+                        {" "}
+                        <a class="inline-arrow" href={item.link.href}>
+                          {item.link.label}&nbsp;<span aria-hidden="true">→</span>
+                        </a>
+                      </>
+                    )}
+                  </p>
+                </dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+
+      <!-- EDUCATION PANEL -->
+      <div
+        id="panel-education"
+        class="exp-panel"
+        role="tabpanel"
+        aria-labelledby="tab-education"
+        data-exp-panel="education"
+        hidden
+      >
+        <p class="print-only-label">Education</p>
+        <dl class="timeline timeline--threaded">
+          {
+            EDUCATION.map((edu, idx) => (
+              <div class="timeline-row" style={`--row-i: ${idx};`}>
+                <dt>{edu.period}</dt>
+                <dd>
+                  <div class="edu-head">
+                    <strong>{edu.degree}</strong>
+                    <span class="edu-score">{edu.score}</span>
+                  </div>
+                  <div class="timeline-meta">{edu.institution}</div>
+                  {edu.details && <p>{edu.details}</p>}
+                </dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import "../scripts/experience-tabs";
+</script>

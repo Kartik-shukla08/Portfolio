@@ -1,0 +1,302 @@
+---
+// Robokwik — Interactive Razorpay Webhook Idempotency Ledger
+---
+
+<section class="interactive-stage" aria-labelledby="webhook-stage-label">
+  <p id="webhook-stage-label" class="section-label">
+    Interactive Razorpay idempotency ledger
+  </p>
+
+  <div
+    class="stage-actions top-actions"
+    role="group"
+    aria-label="Simulate Razorpay webhook deliveries"
+  >
+    <button type="button" class="action-link" data-wh-action="capture">
+      Send payment.captured
+    </button>
+    <button type="button" class="action-link" data-wh-action="duplicate">
+      Replay same webhook
+    </button>
+    <button type="button" class="action-link" data-wh-action="timeout">
+      Simulate 504 + retry
+    </button>
+    <button type="button" class="action-link" data-wh-action="invalid-hmac">
+      Send invalid HMAC
+    </button>
+    <button type="button" class="action-link muted-action" data-wh-action="reset">
+      Reset
+    </button>
+  </div>
+
+  <div class="wire-meta">
+    <span>
+      Settled (#ord_9481): <strong id="wh-balance" class="mono-stat">₹0</strong>
+    </span>
+    <span>
+      Ledger writes: <strong id="wh-writes" class="mono-stat">0</strong>
+    </span>
+    <span>
+      Duplicates blocked: <strong id="wh-blocked" class="mono-stat">0</strong>
+    </span>
+  </div>
+
+  <ol id="webhook-log" class="wire-log" aria-live="polite">
+    <li>
+      <span class="ts">idle</span>
+      <span>waiting for Razorpay payment.captured on #ord_9481 (₹2,499)</span>
+    </li>
+  </ol>
+
+  <p class="stage-caption">
+    Try clicking “Simulate 504 + retry” or firing “Replay same webhook” repeatedly. The order settles once at ₹2,499, duplicates become safe 200 OK no-ops, and a bad HMAC dies at 401 before any SQL runs.
+  </p>
+</section>
+
+<script>
+  const ORDER_ID = "#ord_9481";
+  const EVENT_ID = "evt_rzp_89a1c4";
+  const ORDER_AMOUNT = 2499;
+  const MAX_LOG_ROWS = 6;
+
+  function formatInr(amount: number): string {
+    return "₹" + amount.toLocaleString("en-IN");
+  }
+
+  function initWebhookLedger(): void {
+    const logEl = document.getElementById("webhook-log");
+    const balanceEl = document.getElementById("wh-balance");
+    const writesEl = document.getElementById("wh-writes");
+    const blockedEl = document.getElementById("wh-blocked");
+    const actionButtons = document.querySelectorAll<HTMLButtonElement>("[data-wh-action]");
+
+    if (!logEl || !balanceEl || !writesEl || !blockedEl || !actionButtons.length) {
+      return;
+    }
+
+    let seenEvents = new Set<string>();
+    let settled = 0;
+    let writes = 0;
+    let blocked = 0;
+    let seq = 0;
+    let hasIdleRow = false;
+
+    const pendingTimers = new Set<number>();
+    const buttonInFlight = new Map<HTMLButtonElement, number>();
+
+    function updateStats(): void {
+      if (!balanceEl || !writesEl || !blockedEl) return;
+      balanceEl.textContent = formatInr(settled);
+      writesEl.textContent = String(writes);
+      blockedEl.textContent = String(blocked);
+    }
+
+    function clearIdleRow(): void {
+      if (!hasIdleRow || !logEl) return;
+      logEl.textContent = "";
+      hasIdleRow = false;
+    }
+
+    function renderIdleRow(): void {
+      if (!logEl) return;
+      logEl.textContent = "";
+      const li = document.createElement("li");
+
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent = "idle";
+
+      const msg = document.createElement("span");
+      msg.textContent = `waiting for Razorpay payment.captured on ${ORDER_ID} (${formatInr(ORDER_AMOUNT)})`;
+
+      li.appendChild(ts);
+      li.appendChild(msg);
+      logEl.appendChild(li);
+      hasIdleRow = true;
+    }
+
+    function appendTrace(
+      statusCode: string,
+      message: string,
+      toneClass?: string
+    ): void {
+      if (!logEl) return;
+      clearIdleRow();
+      seq += 1;
+
+      const li = document.createElement("li");
+
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent = `#${String(seq).padStart(2, "0")} ${statusCode}`;
+
+      const msg = document.createElement("span");
+      if (toneClass) msg.className = toneClass;
+      msg.textContent = message;
+
+      li.appendChild(ts);
+      li.appendChild(msg);
+      logEl.appendChild(li);
+
+      while (logEl.children.length > MAX_LOG_ROWS && logEl.firstChild) {
+        logEl.removeChild(logEl.firstChild);
+      }
+    }
+
+    function scheduleRetry(
+      delayMs: number,
+      triggerBtn: HTMLButtonElement | null,
+      callback: () => void
+    ): void {
+      if (triggerBtn) {
+        const count = (buttonInFlight.get(triggerBtn) || 0) + 1;
+        buttonInFlight.set(triggerBtn, count);
+        triggerBtn.classList.add("is-running");
+      }
+
+      const timerId = window.setTimeout(() => {
+        pendingTimers.delete(timerId);
+        if (triggerBtn) {
+          const remaining = (buttonInFlight.get(triggerBtn) || 1) - 1;
+          if (remaining <= 0) {
+            buttonInFlight.delete(triggerBtn);
+            triggerBtn.classList.remove("is-running");
+          } else {
+            buttonInFlight.set(triggerBtn, remaining);
+          }
+        }
+        callback();
+      }, delayMs);
+
+      pendingTimers.add(timerId);
+    }
+
+    function clearPendingTimers(): void {
+      pendingTimers.forEach((timerId) => {
+        window.clearTimeout(timerId);
+      });
+      pendingTimers.clear();
+      buttonInFlight.forEach((_, btn) => {
+        btn.classList.remove("is-running");
+      });
+      buttonInFlight.clear();
+    }
+
+    function handleVerifiedEvent(eventId: string, duplicateNote: string): void {
+      if (seenEvents.has(eventId)) {
+        blocked += 1;
+        updateStats();
+        appendTrace(
+          "200",
+          `${eventId} already in processed_events → skipped write (${duplicateNote})`,
+          "ev-tool"
+        );
+        return;
+      }
+
+      seenEvents.add(eventId);
+      settled += ORDER_AMOUNT;
+      writes += 1;
+      updateStats();
+      appendTrace(
+        "200",
+        `HMAC valid · ${eventId} committed in atomic tx → credited ${formatInr(ORDER_AMOUNT)}`,
+        "ev-s2s"
+      );
+    }
+
+    function handleCapture(): void {
+      handleVerifiedEvent(EVENT_ID, "duplicate delivery blocked");
+    }
+
+    function handleReplay(triggerBtn: HTMLButtonElement): void {
+      if (!seenEvents.has(EVENT_ID)) {
+        handleVerifiedEvent(EVENT_ID, "initial capture");
+        scheduleRetry(320, triggerBtn, () => {
+          handleVerifiedEvent(EVENT_ID, "replayed webhook — zero double credit");
+        });
+        return;
+      }
+
+      handleVerifiedEvent(EVENT_ID, "replayed webhook — zero double credit");
+    }
+
+    function handleTimeoutRetry(triggerBtn: HTMLButtonElement): void {
+      if (!seenEvents.has(EVENT_ID)) {
+        seenEvents.add(EVENT_ID);
+        settled += ORDER_AMOUNT;
+        writes += 1;
+        updateStats();
+        appendTrace(
+          "504",
+          `${EVENT_ID} committed ${formatInr(ORDER_AMOUNT)} in DB, but 504 timeout dropped HTTP response`,
+          "ev-warn"
+        );
+
+        scheduleRetry(560, triggerBtn, () => {
+          handleVerifiedEvent(
+            EVENT_ID,
+            "Razorpay retry after 504 — ledger untouched"
+          );
+        });
+        return;
+      }
+
+      appendTrace(
+        "504",
+        `504 timeout dropped response → Razorpay automatically resends ${EVENT_ID}`,
+        "ev-warn"
+      );
+
+      scheduleRetry(480, triggerBtn, () => {
+        handleVerifiedEvent(EVENT_ID, "unique event_id held firm after 504");
+      });
+    }
+
+    function handleInvalidHmac(): void {
+      appendTrace(
+        "401",
+        "X-Razorpay-Signature HMAC-SHA256 mismatch → 401 Unauthorized (0 DB queries)",
+        "ev-warn"
+      );
+    }
+
+    function resetLedger(): void {
+      clearPendingTimers();
+      seenEvents = new Set();
+      settled = 0;
+      writes = 0;
+      blocked = 0;
+      seq = 0;
+      updateStats();
+      renderIdleRow();
+    }
+
+    actionButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.getAttribute("data-wh-action");
+        if (action === "capture") {
+          handleCapture();
+        } else if (action === "duplicate") {
+          handleReplay(btn);
+        } else if (action === "timeout") {
+          handleTimeoutRetry(btn);
+        } else if (action === "invalid-hmac") {
+          handleInvalidHmac();
+        } else if (action === "reset") {
+          resetLedger();
+        }
+      });
+    });
+
+    window.addEventListener("pagehide", clearPendingTimers);
+
+    resetLedger();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initWebhookLedger);
+  } else {
+    initWebhookLedger();
+  }
+</script>

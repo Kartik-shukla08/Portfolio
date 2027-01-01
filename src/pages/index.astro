@@ -1,0 +1,192 @@
+---
+import { getCollection } from "astro:content";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import ChibiAvatar from "../components/ChibiAvatar.astro";
+import ExperienceBand from "../components/ExperienceBand.astro";
+import WorkShowcase from "../components/WorkShowcase.astro";
+import StackBand from "../components/StackBand.astro";
+import ContactBand from "../components/ContactBand.astro";
+import { COMPACT_BUILDS, PROFILE } from "../data/profile";
+import { renderInlineMarkup } from "../utils/inlineFormat";
+
+const posts = (await getCollection("writing")).sort(
+  (a, b) => a.data.order - b.data.order
+);
+---
+
+<BaseLayout
+  title={PROFILE.name}
+  description={PROFILE.siteDescription}
+  isHome={true}
+>
+  <main id="main" class="page">
+    <!-- SLOT 1: Tight Asymmetric Hero + Portrait Plate -->
+    <section class="home-hero" aria-labelledby="intro-heading">
+      <div class="home-hero-copy">
+        <h1 id="intro-heading">{PROFILE.greeting}</h1>
+        <p class="lead" set:html={renderInlineMarkup(PROFILE.heroLead)} />
+        <p>{PROFILE.heroBody}</p>
+
+        <div class="intro-links" role="group" aria-label="Direct links and contact">
+          <a
+            class="intro-link"
+            href={PROFILE.resumeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Resume (PDF)&nbsp;<span aria-hidden="true">↗</span>
+          </a>
+          <a
+            class="intro-link"
+            href={PROFILE.githubUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub&nbsp;<span aria-hidden="true">↗</span>
+          </a>
+          <a
+            class="intro-link"
+            href={PROFILE.linkedinUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            LinkedIn&nbsp;<span aria-hidden="true">↗</span>
+          </a>
+          <button
+            type="button"
+            class="intro-link intro-link-copy"
+            data-copy-email={PROFILE.email}
+            data-copy-sprite
+            aria-label={`Copy email address ${PROFILE.email}`}
+            title="Click to copy email address"
+          >
+            <span class="copy-sprite-slot" aria-hidden="true">
+              <img
+                class="copy-sprite-img"
+                src="/chibi-copied.png"
+                alt=""
+                width="108"
+                height="105"
+                decoding="async"
+              />
+            </span>
+            <span class="email-full">{PROFILE.email}</span>
+            <span class="email-short">
+              <span>Email</span>
+              <svg
+                class="copy-icon"
+                viewBox="0 0 16 16"
+                width="12"
+                height="12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.25" />
+                <path d="M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6A1.25 1.25 0 0 0 3.5 10.75h1.75" />
+              </svg>
+            </span>
+            <span class="sr-only" role="status" aria-live="polite" data-copy-live></span>
+          </button>
+        </div>
+      </div>
+
+      <ChibiAvatar />
+    </section>
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <!-- SLOT 2: Tabbed Experience / Education Band -->
+    <ExperienceBand />
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <!-- SLOT 3: Static-Left / Gliding-Right Visual Showcase -->
+    <section id="work" class="band" aria-labelledby="work-heading">
+      <div class="band-aside">
+        <h2 id="work-heading" class="section-label">Selected work</h2>
+        <span class="writing-tag hint-desktop">hover a project to preview</span>
+        <span class="writing-tag hint-mobile">tap a project to preview</span>
+      </div>
+
+      <div class="band-body">
+        <WorkShowcase />
+
+        <dl class="compact-list" aria-label="More engineering builds">
+          {
+            COMPACT_BUILDS.map((build) => (
+              <div class="compact-item">
+                <dt>
+                  {build.href ? (
+                    <a
+                      href={build.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {build.name}&nbsp;<span class="compact-ext" aria-hidden="true">↗</span>
+                    </a>
+                  ) : (
+                    <span>{build.name}</span>
+                  )}
+                </dt>
+                <dd>
+                  <span class="compact-summary">{build.summary}</span>
+                  <span class="compact-stack">{build.stack}</span>
+                </dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+    </section>
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <!-- SLOT 4: Core Pixel Stack + Hover-to-Expand Category Ledger -->
+    <StackBand />
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <!-- SLOT 5: Writing & Interactive Notes (with topic-specific custom icon cursor) -->
+    <section id="writing" class="band" aria-labelledby="writing-heading">
+      <div class="band-aside">
+        <h2 id="writing-heading" class="section-label">Writing &amp; notes</h2>
+        <a class="band-aside-link" href="/writing">
+          All notes&nbsp;<span aria-hidden="true">→</span>
+        </a>
+      </div>
+      <div class="band-body">
+        <ol class="writing-list">
+          {
+            posts.map((post) => (
+              <li class="writing-row" data-topic-icon={post.id}>
+                <time datetime={String(post.data.year)}>{post.data.year}</time>
+                <div>
+                  <a href={`/writing/${post.id}`}>{post.data.title}</a>
+                  <p
+                    set:html={renderInlineMarkup(
+                      post.data.homeTeaser ?? post.data.teaser
+                    )}
+                  />
+                </div>
+                <span class="writing-row-ctx">{post.data.contextTag}</span>
+              </li>
+            ))
+          }
+        </ol>
+      </div>
+    </section>
+
+    <script>
+      import "../scripts/topic-cursor";
+    </script>
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <!-- SLOT 6: Contact -->
+    <ContactBand />
+  </main>
+</BaseLayout>

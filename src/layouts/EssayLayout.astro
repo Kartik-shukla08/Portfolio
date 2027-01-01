@@ -1,0 +1,133 @@
+---
+import BaseLayout from "./BaseLayout.astro";
+import { PROFILE } from "../data/profile";
+import { renderInlineMarkup } from "../utils/inlineFormat";
+
+interface NavLink {
+  slug: string;
+  title: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  year: number;
+  readTime: string;
+  contextTag: string;
+  kickerSuffix?: string;
+  repoUrl?: string;
+  tldr: string;
+  prevPost?: NavLink;
+  nextPost?: NavLink;
+  nextLabel?: string;
+  signoffLead?: string;
+  signoffText?: string;
+  signoffIncludeGithub?: boolean;
+}
+
+const {
+  title,
+  description,
+  year,
+  readTime,
+  contextTag,
+  kickerSuffix,
+  repoUrl,
+  tldr,
+  prevPost,
+  nextPost,
+  nextLabel,
+  signoffLead = "Written by",
+  signoffText = ", a Product Engineer (AI & Full-Stack) in Mumbai. Questions, feedback, or engineering notes? Reach me at",
+  signoffIncludeGithub = false,
+} = Astro.props;
+
+const kickerParts = [String(year), readTime, contextTag];
+if (kickerSuffix) kickerParts.push(kickerSuffix);
+const kicker = kickerParts.join(" · ");
+---
+
+<BaseLayout title={`${title} — ${PROFILE.name}`} description={description}>
+  <main id="main" class="page">
+    <a class="essay-back" href="/writing">← All writing</a>
+
+    <article>
+      <header class="essay-header">
+        <p class="essay-kicker">
+          {kicker}
+          {repoUrl && (
+            <>
+              {" · "}
+              <a
+                class="essay-repo-link"
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >Source on GitHub&nbsp;<span aria-hidden="true">↗</span></a>
+            </>
+          )}
+        </p>
+        <h1>{title}</h1>
+      </header>
+
+      <div class="essay-tldr">
+        <p set:html={renderInlineMarkup(tldr)} />
+      </div>
+
+      <div class="essay-body">
+        <slot />
+      </div>
+    </article>
+
+    {
+      (prevPost || nextPost || nextLabel) && (
+        <nav
+          class="essay-nav"
+          aria-label={prevPost ? "More writing" : "Continue reading"}
+        >
+          {prevPost && (
+            <a class="essay-nav-prev" href={`/writing/${prevPost.slug}`}>
+              <span>← Previous</span>
+              <strong>{prevPost.title}</strong>
+            </a>
+          )}
+
+          {nextPost ? (
+            <a class="essay-nav-next" href={`/writing/${nextPost.slug}`}>
+              <span>{prevPost ? "Next →" : "Next note"}</span>
+              <strong>
+                {prevPost ? nextPost.title : `${nextPost.title} →`}
+              </strong>
+            </a>
+          ) : (
+            nextLabel && (
+              <a class="essay-nav-next" href="/writing">
+                <span>Next →</span>
+                <strong>{nextLabel}</strong>
+              </a>
+            )
+          )}
+        </nav>
+      )
+    }
+
+    <aside class="author-signoff" aria-label="About the author">
+      <p>
+        {signoffLead}{" "}<a href="/">{PROFILE.name}</a>{
+          repoUrl ? (
+            <>. Source lives on{" "}<a href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub</a>{signoffText}{" "}</>
+          ) : signoffIncludeGithub ? (
+            <>. Code lives on{" "}<a href={PROFILE.githubUrl} target="_blank" rel="noopener noreferrer">GitHub</a>{signoffText}{" "}</>
+          ) : (
+            <>{signoffText}{" "}</>
+          )
+        }<button
+          type="button"
+          class="inline-action"
+          data-copy-email={PROFILE.email}
+          title="Click to copy email address"
+        >{PROFILE.email}</button>.
+      </p>
+    </aside>
+  </main>
+</BaseLayout>

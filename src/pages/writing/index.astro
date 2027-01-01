@@ -1,0 +1,60 @@
+---
+import { getCollection } from "astro:content";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { PROFILE } from "../../data/profile";
+import { renderInlineMarkup } from "../../utils/inlineFormat";
+
+const posts = (await getCollection("writing")).sort(
+  (a, b) => a.data.order - b.data.order
+);
+---
+
+<BaseLayout
+  title={`Writing — ${PROFILE.name}`}
+  description="Short, interactive systems walkthroughs by Kartik Shukla covering realtime Speech-to-Speech voice AI, local-first WebGPU crypto, edge audio failover, and idempotent payment webhooks."
+>
+  <main id="main" class="page">
+    <a class="essay-back" href="/">← {PROFILE.name}</a>
+
+    <header class="essay-header">
+      <h1>Writing &amp; interactive notes</h1>
+      <p class="lead">
+        Short, interactive walkthroughs of real systems problems I ran into while building voice agents, local WebGPU tools, edge proxies, and payment backends.
+      </p>
+    </header>
+
+    <hr class="section-rule" aria-hidden="true" />
+
+    <ol class="writing-list">
+      {
+        posts.map((post) => (
+          <li class="writing-row" data-topic-icon={post.id}>
+            <time datetime={String(post.data.year)}>{post.data.year}</time>
+            <div>
+              <a href={`/writing/${post.id}`}>{post.data.title}</a>
+              <p set:html={renderInlineMarkup(post.data.teaser)} />
+              <span class="writing-tag">
+                {post.data.indexTag ?? post.data.contextTag}
+              </span>
+            </div>
+          </li>
+        ))
+      }
+    </ol>
+
+    <aside class="author-signoff">
+      <p>
+        Want to compare notes on any of these? Write me at{" "}<button
+          type="button"
+          class="inline-action"
+          data-copy-email={PROFILE.email}
+          title="Click to copy email address"
+        >{PROFILE.email}</button>{" "}or head back to{" "}<a href="/#work">selected projects</a>.
+      </p>
+    </aside>
+  </main>
+
+  <script>
+    import "../../scripts/topic-cursor";
+  </script>
+</BaseLayout>

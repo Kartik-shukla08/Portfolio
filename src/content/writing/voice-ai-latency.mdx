@@ -1,0 +1,98 @@
+---
+title: "Why most AI phone calls feel subtly broken"
+description: "How Eve at Markee Media replaces a ~1.8s STT → LLM → TTS cascade with bidirectional Twilio Media Streams ↔ xAI Grok S2S audio, barge-in flushes, mid-call CRM tools, and zero-drop warm transfers."
+year: 2026
+readTime: "4 min read"
+contextTag: "Markee Media"
+kickerSuffix: "OneClick CRM & Eve"
+indexTag: "Markee Media · interactive canvas"
+homeTeaser: "Live simulation of Eve’s Twilio Media Streams ↔ Grok S2S pipeline, barge-in, and warm transfers."
+teaser: "Walking through Eve’s bidirectional `Twilio Media Streams ↔ Grok S2S` bridge—cutting cascaded STT→LLM→TTS silence, flushing barge-in audio, running async CRM tool calls, and handing off cleanly to live staff."
+tldr: "Replacing a ~1.8\u00A0second `STT → LLM → TTS` chain with bidirectional `Twilio Media Streams ↔ xAI Grok S2S` audio cuts voice turnaround down to human conversational pace (~380\u00A0ms). Once the awkward pause disappears, the hardest engineering work shifts to instant barge-in buffer flushes, non-blocking mid-call CRM tool execution, and zero-drop warm transfers into OneClick CRM."
+order: 1
+previewImage: "../../assets/oneclick-crm.jpg"
+nextSlug: "local-first-webgpu"
+signoffLead: "Written by"
+signoffText: ", Product Engineer (AI & Full-Stack) building OneClick CRM and Eve at Markee Media. Working on real-time voice AI or low-latency systems? Reach me at"
+---
+
+import VoicePipelineDemo from "../../components/demos/VoicePipelineDemo.astro";
+import FigurePlate from "../../components/FigurePlate.astro";
+import oneclickCrmImg from "../../assets/oneclick-crm.jpg";
+
+You can usually tell you’re talking to a voice bot within three seconds—and it’s rarely because the voice sounds metallic. Modern speech synthesis is already remarkably convincing. What gives it away is the silence right after you finish a sentence.
+
+In normal human conversation, the gap between one person stopping and the next person starting hovers around **200 to 400&nbsp;milliseconds**. On a video call you can survive a bit more lag because you see someone inhale or tilt their head. Over a plain phone line, you have zero visual cues. Once a pause stretches past **1.5&nbsp;seconds**, your brain quietly assumes the line dropped or the other person didn’t hear you—so you say “hello?” right as the bot finally starts speaking, and now you’re talking over each other.
+
+## Where the 1.8 seconds actually go
+
+Most early voice agents were built as a three-hop relay race: stream audio to a speech-to-text service, wait for a silence detector to decide the caller is done, send the transcript to an LLM, wait for the first complete clause, then pipe that text into a text-to-speech engine and stream audio back to Twilio. Even when each stage is tuned aggressively, the latencies stack end to end—roughly 420&nbsp;ms for endpointing and STT, 860&nbsp;ms to get a usable sentence out of the LLM, and another 540&nbsp;ms before TTS emits its first audio byte. By the time sound hits the caller’s ear, nearly two seconds have vanished.
+
+When I architected **Eve** for **OneClick CRM** at Markee Media, we threw away the text hops in the hot path. Twilio Media Streams hands our WebSocket bridge raw `8 kHz μ-law` audio in 20&nbsp;ms chunks over a single bidirectional socket. Instead of transcribing those chunks into text, the bridge streams the audio frames directly into **xAI Grok S2S** (Speech-to-Speech) and pipes the model’s generated audio straight back onto the same Twilio socket. No intermediate transcript buffer, no separate TTS handshake.
+
+The difference shows up immediately—not just on happy-path questions, but when a caller interrupts, asks Eve to book something in the CRM, or asks for a live person. Switch pipelines below and trigger any of the four call events to trace how audio and control frames actually move across the wire.
+
+<VoicePipelineDemo />
+
+## What breaks once latency stops being the bottleneck
+
+Dropping turnaround from ~1.8&nbsp;seconds to ~380&nbsp;ms solves the awkward silence, which immediately exposes three much trickier systems problems. When a voice agent finally feels fast enough to interrupt like a human, callers start treating it like one.
+
+<table class="spec-table">
+  <thead>
+    <tr>
+      <th scope="col">Call behavior</th>
+      <th scope="col">Cascaded (STT → LLM → TTS)</th>
+      <th scope="col">Bidirectional S2S (Eve)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Turn latency</td>
+      <td>~1.6–2.0&nbsp;s across silence wait, STT, LLM, and TTS</td>
+      <td>~320–420&nbsp;ms direct audio frame turnaround</td>
+    </tr>
+    <tr>
+      <td>Barge-in cancellation</td>
+      <td>Queued TTS chunks keep playing ~500–800&nbsp;ms over the caller</td>
+      <td>Immediate Twilio <code>clear</code> frame flushes playback in &lt;50&nbsp;ms</td>
+    </tr>
+    <tr>
+      <td>Mid-call CRM tool calls</td>
+      <td>Blocks the full text-generation turn during external I/O</td>
+      <td>Async bridge dispatch to Supabase &amp; Oscar&nbsp;AI inside active stream</td>
+    </tr>
+    <tr>
+      <td>Warm transfer handoff</td>
+      <td>Hold music + late context sync; rep asks caller to repeat</td>
+      <td>Pre-bridged context write, staff leg whisper, clean WS detach</td>
+    </tr>
+  </tbody>
+</table>
+
+### 1. Barge-in is a buffer-flushing problem
+
+Stopping the model when a caller speaks is only half the fix. Even if Grok S2S halts generation within milliseconds, Twilio still holds a few hundred milliseconds of already-sent μ-law audio inside its outbound playback buffer. If you do nothing, Eve keeps talking right over the caller’s interruption until that buffer drains.
+
+The moment speech activity fires on the inbound track while Eve is talking, our WebSocket bridge sends a Twilio `clear` event frame tied to the active `streamSid`. Twilio drops every buffered outbound chunk on the floor. At the same time, the bridge tells Grok S2S to truncate the interrupted turn at the playback timestamp we actually delivered—otherwise the model’s conversation history claims it finished explaining something the caller never heard.
+
+### 2. Mid-call CRM tools without dead air
+
+A fast voice that can’t touch production data is just a polite answering machine. On real Markee Media calls, Eve qualifies inbound leads, checks availability, and books preview requests right inside the conversation.
+
+Because Grok S2S emits structured function calls on the same live WebSocket as the audio stream, our bridge doesn’t tear down or pause the call to hit the database. When the model invokes a tool—say, logging qualification fields or booking a preview slot—the bridge executes the write against **Supabase** and dispatches event-driven **Oscar&nbsp;AI** webhooks asynchronously, then feeds the JSON confirmation straight back into the active S2S turn. The caller hears a natural verbal confirmation in under half a second, and OneClick CRM’s inbox already reflects the updated lead state before the phone even hangs up.
+
+### 3. Zero-drop warm transfers into OneClick CRM
+
+Nothing erodes trust faster than hearing “let me get someone for you” followed by a dropped call—or landing with a human teammate who starts from scratch with “so, what are you calling about?”
+
+When a caller asks for a live rep (or hits an escalation rule), the WebSocket bridge first persists a concise call summary and structured lead details to Supabase so the rep’s OneClick CRM screen already has the full thread. Twilio then dials the live staff leg—either directly into the OneClick CRM WebRTC browser client or a fallback phone—briefs the rep, and bridges both parties into the live call. Only after the human leg is connected does Eve cleanly detach her Media Stream socket. The audio line never drops, and nobody has to repeat themselves.
+
+<FigurePlate
+  src={oneclickCrmImg}
+  alt="OneClick CRM shared Twilio SMS and MMS inbox with phone numbers blurred"
+  caption="OneClick CRM’s shared Twilio SMS/MMS inbox and live thread view (phone numbers blurred)—supporting team handoffs, quick replies, WebRTC calling, and Eve’s post-call context sync."
+  wide
+/>
+
+The takeaway for me after shipping Eve into real phone traffic is simple: raw model latency is only the entry fee. Once you cross below ~400&nbsp;ms, a voice agent stops feeling like a novelty demo and starts being judged by the quiet plumbing underneath—whether it shuts up cleanly when interrupted, updates the CRM without freezing the line, and hands a caller to a teammate without dropping the call.

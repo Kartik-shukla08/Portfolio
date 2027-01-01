@@ -1,0 +1,55 @@
+---
+import { getCollection, render } from "astro:content";
+import EssayLayout from "../../layouts/EssayLayout.astro";
+
+export async function getStaticPaths() {
+  const posts = (await getCollection("writing")).sort(
+    (a, b) => a.data.order - b.data.order
+  );
+  const bySlug = new Map(posts.map((p) => [p.id, p]));
+
+  return posts.map((post) => {
+    const prevEntry = post.data.prevSlug
+      ? bySlug.get(post.data.prevSlug)
+      : undefined;
+    const nextEntry = post.data.nextSlug
+      ? bySlug.get(post.data.nextSlug)
+      : undefined;
+
+    return {
+      params: { slug: post.id },
+      props: {
+        post,
+        prevPost: prevEntry
+          ? { slug: prevEntry.id, title: prevEntry.data.title }
+          : undefined,
+        nextPost: nextEntry
+          ? { slug: nextEntry.id, title: nextEntry.data.title }
+          : undefined,
+      },
+    };
+  });
+}
+
+const { post, prevPost, nextPost } = Astro.props;
+const { Content } = await render(post);
+---
+
+<EssayLayout
+  title={post.data.title}
+  description={post.data.description}
+  year={post.data.year}
+  readTime={post.data.readTime}
+  contextTag={post.data.contextTag}
+  kickerSuffix={post.data.kickerSuffix}
+  repoUrl={post.data.repoUrl}
+  tldr={post.data.tldr}
+  prevPost={prevPost}
+  nextPost={nextPost}
+  nextLabel={post.data.nextLabel}
+  signoffLead={post.data.signoffLead}
+  signoffText={post.data.signoffText}
+  signoffIncludeGithub={post.data.signoffIncludeGithub}
+>
+  <Content />
+</EssayLayout>

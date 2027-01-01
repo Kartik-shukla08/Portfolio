@@ -1,0 +1,25 @@
+---
+import { PROFILE } from "../data/profile";
+
+const pathname = Astro.url.pathname;
+const isHome = pathname === "/" || pathname === "/index.html";
+const isWriting = pathname === "/writing" || pathname.startsWith("/writing/");
+---
+
+<header class="site-header">
+  <a href="/" class="site-name" aria-current={isHome ? "page" : undefined}>{PROFILE.name}</a>
+  <nav class="site-nav" aria-label="Primary">
+    <a href="/#experience">Experience</a>
+    <a href="/#work">Work</a>
+    <a
+      href="/writing"
+      class={isWriting ? "is-current" : undefined}
+      aria-current={isWriting ? "page" : undefined}
+    >Writing</a>
+    <a
+      href={PROFILE.resumeUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+    >Resume&nbsp;<span aria-hidden="true">↗</span></a>
+  </nav>
+</header>

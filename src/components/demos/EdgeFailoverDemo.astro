@@ -1,0 +1,1065 @@
+---
+// FocusFlow — Interactive Edge Audio Failover Simulator
+---
+
+<section class="interactive-stage wide" aria-labelledby="failover-sim-title">
+  <h2 id="failover-sim-title" class="section-label">
+    Interactive failover simulator
+  </h2>
+
+  <div class="canvas-wrap">
+    <canvas
+      id="failover-canvas"
+      aria-label="Live topology diagram showing audio chunks streaming from rotating Invidious nodes through a Vercel Edge Proxy into the browser Zustand audio buffer"
+    ></canvas>
+  </div>
+
+  <div class="stage-actions" role="group" aria-label="Inject upstream faults">
+    <button type="button" class="action-link" data-fo-action="ratelimit">
+      Rate-limit active node (429)
+    </button>
+    <button type="button" class="action-link" data-fo-action="drop">
+      Drop node (502 / CORS)
+    </button>
+    <button type="button" class="action-link" data-fo-action="failall">
+      Fail all nodes
+    </button>
+    <button type="button" class="action-link muted-action" data-fo-action="restore">
+      Restore pool
+    </button>
+  </div>
+
+  <div class="wire-meta" aria-live="polite">
+    <span>
+      Active node: <strong id="fo-node" class="mono-stat">Node A (inv.eu-1)</strong>
+    </span>
+    <span>
+      Playback: <strong id="fo-playback" class="mono-stat">playing · uninterrupted</strong>
+    </span>
+    <span>
+      Failovers: <strong id="fo-count" class="mono-stat">0</strong>
+    </span>
+  </div>
+
+  <ul
+    id="fo-log"
+    class="wire-log"
+    aria-live="polite"
+    aria-label="Edge proxy failover event log"
+  ></ul>
+
+  <p class="stage-caption">
+    Every dot is a proxied byte-range chunk. Single-node faults trigger an edge reroute in ~180&nbsp;ms while the browser’s 12&nbsp;s buffer covers the gap; exhausting all three nodes drains the buffer cleanly and pauses with exponential backoff.
+  </p>
+</section>
+
+<script>
+  import { readLivePalette, type EditorialPalette } from "../../scripts/theme-palette";
+
+  type ColorToken = keyof EditorialPalette;
+  type NodeStatus = "healthy" | "rate_limited" | "offline";
+  type PlaybackState = "playing" | "handoff" | "draining" | "paused";
+
+  interface UpstreamNode {
+    id: string;
+    label: string;
+    host: string;
+    shortHost: string;
+    status: NodeStatus;
+    rttMs: number;
+    cooldownUntil: number;
+  }
+
+  interface Point {
+    x: number;
+    y: number;
+  }
+
+  interface Layout {
+    compact: boolean;
+    browser: { id: string; x: number; y: number };
+    proxy: { id: string; x: number; y: number };
+    trunkX: number;
+    nodeX: number;
+    upstream: Point[];
+  }
+
+  interface StreamPacket {
+    kind: "stream" | "error" | "probe";
+    nodeIdx: number;
+    colorKey: ColorToken;
+    label: string;
+    start: number;
+    duration: number;
+  }
+
+  function initFailoverDemo(): void {
+    const canvasEl = document.getElementById("failover-canvas") as HTMLCanvasElement | null;
+    if (!canvasEl || !canvasEl.getContext) return;
+    const canvas: HTMLCanvasElement = canvasEl;
+    const maybeCtx = canvas.getContext("2d");
+    if (!maybeCtx) return;
+    const ctx: CanvasRenderingContext2D = maybeCtx;
+
+    const nodeReadout = document.getElementById("fo-node");
+    const playbackReadout = document.getElementById("fo-playback");
+    const countReadout = document.getElementById("fo-count");
+    const logEl = document.getElementById("fo-log");
+    const actionButtons = document.querySelectorAll<HTMLButtonElement>("[data-fo-action]");
+
+    const REDUCED_MOTION = Boolean(
+      window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+
+    const BUFFER_TARGET = 12.4;
+    const BUFFER_MAX = 14.0;
+    const COOLDOWN_MS = 28000;
+    const BACKOFF_SCHEDULE_SEC = [2, 4, 8, 16];
+
+    let palette: EditorialPalette = readLivePalette();
+    let width = 760;
+    let height = 214;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const sessionStart = performance.now();
+
+    const state: {
+      nodes: UpstreamNode[];
+      activeIndex: number;
+      playback: PlaybackState;
+      bufferSec: number;
+      failoverCount: number;
+      handoffUntil: number;
+      handoffMs: number;
+      lastFrame: number;
+      lastStreamSpawn: number;
+      packets: StreamPacket[];
+      pulses: Map<string, { colorKey: ColorToken; until: number; duration: number }>;
+      backoffStep: number;
+      nextProbeAt: number;
+      wavePhase: number;
+      timers: number[];
+    } = {
+      nodes: [
+        { id: "nodeA", label: "Node A", host: "inv.eu-1", shortHost: "eu-1", status: "healthy", rttMs: 68, cooldownUntil: 0 },
+        { id: "nodeB", label: "Node B", host: "inv.us-2", shortHost: "us-2", status: "healthy", rttMs: 94, cooldownUntil: 0 },
+        { id: "nodeC", label: "Node C", host: "inv.sg-3", shortHost: "sg-3", status: "healthy", rttMs: 118, cooldownUntil: 0 },
+      ],
+      activeIndex: 0,
+      playback: "playing",
+      bufferSec: BUFFER_TARGET,
+      failoverCount: 0,
+      handoffUntil: 0,
+      handoffMs: 0,
+      lastFrame: performance.now(),
+      lastStreamSpawn: 0,
+      packets: [],
+      pulses: new Map(),
+      backoffStep: 0,
+      nextProbeAt: 0,
+      wavePhase: 0,
+      timers: [],
+    };
+
+    function clearScheduled(): void {
+      while (state.timers.length) {
+        const id = state.timers.pop();
+        if (id !== undefined) window.clearTimeout(id);
+      }
+    }
+
+    function schedule(delayMs: number, fn: () => void): number {
+      const id = window.setTimeout(() => {
+        const idx = state.timers.indexOf(id);
+        if (idx !== -1) state.timers.splice(idx, 1);
+        fn();
+      }, delayMs);
+      state.timers.push(id);
+      return id;
+    }
+
+    function formatTimestamp(now: number): string {
+      const elapsedSec = Math.max(0, (now - sessionStart) / 1000);
+      const mins = Math.floor(elapsedSec / 60);
+      const secs = elapsedSec % 60;
+      const mStr = String(mins).padStart(2, "0");
+      const sInt = Math.floor(secs);
+      const tenths = Math.floor((secs - sInt) * 10);
+      return `${mStr}:${String(sInt).padStart(2, "0")}.${tenths}`;
+    }
+
+    function pushLog(text: string, cls?: string): void {
+      if (!logEl) return;
+      const li = document.createElement("li");
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent = formatTimestamp(performance.now());
+
+      const msg = document.createElement("span");
+      if (cls) msg.className = cls;
+      msg.textContent = text;
+
+      li.appendChild(ts);
+      li.appendChild(msg);
+      logEl.appendChild(li);
+
+      while (logEl.children.length > 5 && logEl.firstChild) {
+        logEl.removeChild(logEl.firstChild);
+      }
+    }
+
+    function updateReadouts(): void {
+      if (nodeReadout) {
+        if (state.activeIndex >= 0 && state.nodes[state.activeIndex]) {
+          const n = state.nodes[state.activeIndex];
+          nodeReadout.textContent = `${n.label} (${n.host})`;
+        } else {
+          nodeReadout.textContent = "none (0/3 healthy)";
+        }
+      }
+
+      if (playbackReadout) {
+        if (state.playback === "playing") {
+          playbackReadout.textContent = "playing · uninterrupted";
+        } else if (state.playback === "handoff") {
+          playbackReadout.textContent = `playing · edge handoff (${state.handoffMs} ms)`;
+        } else if (state.playback === "draining") {
+          playbackReadout.textContent = "draining buffer…";
+        } else {
+          const nextSec =
+            BACKOFF_SCHEDULE_SEC[
+              Math.min(state.backoffStep, BACKOFF_SCHEDULE_SEC.length - 1)
+            ];
+          playbackReadout.textContent = `paused · backoff retry (${nextSec}s)`;
+        }
+      }
+
+      if (countReadout) {
+        countReadout.textContent = String(state.failoverCount);
+      }
+    }
+
+    function pulse(id: string, colorKey: ColorToken, durationMs: number): void {
+      state.pulses.set(id, {
+        colorKey,
+        until: performance.now() + durationMs,
+        duration: durationMs,
+      });
+    }
+
+    function resolveColor(key: ColorToken): string {
+      return palette[key] || palette.ink;
+    }
+
+    function resizeCanvas(): void {
+      const rect = canvas.getBoundingClientRect();
+      width = Math.max(300, Math.floor(rect.width));
+      height = Math.max(204, Math.floor(rect.height));
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function getLayout(): Layout {
+      const compact = width < 540;
+      const midY = Math.round(height * 0.49);
+      const rowGap = compact ? 54 : 58;
+
+      const browser = {
+        id: "browser",
+        x: compact ? 52 : Math.max(88, Math.round(width * 0.13)),
+        y: midY,
+      };
+
+      const proxy = {
+        id: "proxy",
+        x: compact ? Math.round(width * 0.4) : Math.round(width * 0.45),
+        y: midY,
+      };
+
+      const trunkX = compact ? Math.round(width * 0.54) : Math.round(width * 0.6);
+      const nodeX = compact ? Math.round(width * 0.61) : Math.round(width * 0.68);
+
+      const upstream: Point[] = [
+        { x: nodeX, y: midY - rowGap },
+        { x: nodeX, y: midY },
+        { x: nodeX, y: midY + rowGap },
+      ];
+
+      return { compact, browser, proxy, trunkX, nodeX, upstream };
+    }
+
+    function getStreamPath(layout: Layout, nodeIdx: number): Point[] {
+      const u = layout.upstream[nodeIdx];
+      const pts: Point[] = [{ x: u.x, y: u.y }];
+      if (Math.abs(u.y - layout.proxy.y) > 1) {
+        pts.push({ x: layout.trunkX, y: u.y });
+        pts.push({ x: layout.trunkX, y: layout.proxy.y });
+      }
+      pts.push({ x: layout.proxy.x, y: layout.proxy.y });
+      pts.push({ x: layout.browser.x, y: layout.browser.y });
+      return pts;
+    }
+
+    function getNodeToProxyPath(layout: Layout, nodeIdx: number): Point[] {
+      const u = layout.upstream[nodeIdx];
+      const pts: Point[] = [{ x: u.x, y: u.y }];
+      if (Math.abs(u.y - layout.proxy.y) > 1) {
+        pts.push({ x: layout.trunkX, y: u.y });
+        pts.push({ x: layout.trunkX, y: layout.proxy.y });
+      }
+      pts.push({ x: layout.proxy.x, y: layout.proxy.y });
+      return pts;
+    }
+
+    function getProxyToNodePath(layout: Layout, nodeIdx: number): Point[] {
+      return getNodeToProxyPath(layout, nodeIdx).reverse();
+    }
+
+    function samplePolyline(points: Point[], t: number): Point {
+      if (points.length < 2) return points[0] || { x: 0, y: 0 };
+      const clamped = Math.max(0, Math.min(1, t));
+      let totalLen = 0;
+      const segLens: number[] = [];
+
+      for (let i = 0; i < points.length - 1; i++) {
+        const dx = points[i + 1].x - points[i].x;
+        const dy = points[i + 1].y - points[i].y;
+        const len = Math.hypot(dx, dy);
+        segLens.push(len);
+        totalLen += len;
+      }
+
+      if (totalLen === 0) return points[0];
+
+      let target = clamped * totalLen;
+      for (let i = 0; i < segLens.length; i++) {
+        const len = segLens[i];
+        if (target <= len || i === segLens.length - 1) {
+          const localT = len > 0 ? target / len : 0;
+          return {
+            x: points[i].x + (points[i + 1].x - points[i].x) * localT,
+            y: points[i].y + (points[i + 1].y - points[i].y) * localT,
+          };
+        }
+        target -= len;
+      }
+
+      return points[points.length - 1];
+    }
+
+    function spawnPacket(
+      kind: StreamPacket["kind"],
+      nodeIdx: number,
+      colorKey: ColorToken,
+      durationMs: number,
+      label?: string
+    ): void {
+      state.packets.push({
+        kind,
+        nodeIdx,
+        colorKey,
+        label: label || "",
+        start: performance.now(),
+        duration: durationMs,
+      });
+    }
+
+    function findNextHealthyIndex(afterIdx: number): number {
+      const start = afterIdx >= 0 ? afterIdx : -1;
+      for (let step = 1; step <= state.nodes.length; step++) {
+        const idx = (start + step) % state.nodes.length;
+        if (state.nodes[idx].status === "healthy") return idx;
+      }
+      return -1;
+    }
+
+    function enterDegradedMode(reasonText: string): void {
+      state.activeIndex = -1;
+      state.backoffStep = 0;
+      state.nextProbeAt = performance.now() + 2600;
+      if (REDUCED_MOTION) {
+        state.bufferSec = 0;
+        state.playback = "paused";
+      } else {
+        state.playback = state.bufferSec > 0.15 ? "draining" : "paused";
+      }
+
+      pushLog(reasonText, "ev-warn");
+      if (state.playback === "draining") {
+        pushLog(
+          `0/3 nodes healthy — draining remaining ${state.bufferSec.toFixed(1)} s buffer`,
+          "ev-tool"
+        );
+      } else {
+        pushLog("buffer empty — Zustand paused cleanly (backoff retry enabled)", "ev-warn");
+      }
+
+      pulse("proxy", "accent", 750);
+      pulse("browser", "ochre", 700);
+      updateReadouts();
+      if (REDUCED_MOTION) render(performance.now());
+    }
+
+    function triggerRateLimit(): void {
+      const now = performance.now();
+      if (state.activeIndex === -1) {
+        pushLog("pool already exhausted — waiting for backoff retry or restore", "ev-tool");
+        pulse("proxy", "ochre", 500);
+        if (REDUCED_MOTION) render(now);
+        return;
+      }
+
+      const failedIdx = state.activeIndex;
+      const failed = state.nodes[failedIdx];
+      failed.status = "rate_limited";
+      failed.cooldownUntil = now + COOLDOWN_MS;
+
+      pulse(failed.id, "ochre", 700);
+      pulse("proxy", "ochre", 550);
+      spawnPacket("error", failedIdx, "ochre", 420, "429");
+
+      pushLog(`${failed.host} returned 429 Too Many Requests → cooldown 28s`, "ev-tool");
+
+      const nextIdx = findNextHealthyIndex(failedIdx);
+      if (nextIdx === -1) {
+        enterDegradedMode("no healthy backup nodes left — entering degraded mode");
+        return;
+      }
+
+      const handoffMs = 155 + Math.floor(Math.random() * 25);
+      const nextNode = state.nodes[nextIdx];
+      state.activeIndex = nextIdx;
+      state.failoverCount += 1;
+      state.playback = "handoff";
+      state.handoffMs = handoffMs;
+      state.handoffUntil = now + 680;
+      state.bufferSec = Math.max(8.5, state.bufferSec - 0.35);
+
+      updateReadouts();
+
+      schedule(REDUCED_MOTION ? 0 : 180, () => {
+        if (state.activeIndex !== nextIdx) return;
+        pulse("proxy", "teal", 550);
+        pulse(nextNode.id, "teal", 750);
+        spawnPacket("stream", nextIdx, "teal", 950);
+        pushLog(
+          `edge failover → ${nextNode.host} in ${handoffMs} ms (playback uninterrupted)`,
+          "ev-s2s"
+        );
+        if (REDUCED_MOTION) {
+          state.playback = "playing";
+          updateReadouts();
+          render(performance.now());
+        }
+      });
+
+      if (REDUCED_MOTION) render(now);
+    }
+
+    function triggerDropNode(): void {
+      const now = performance.now();
+      if (state.activeIndex === -1) {
+        pushLog("pool already exhausted — no active node to drop", "ev-warn");
+        pulse("proxy", "accent", 500);
+        if (REDUCED_MOTION) render(now);
+        return;
+      }
+
+      const failedIdx = state.activeIndex;
+      const failed = state.nodes[failedIdx];
+      failed.status = "offline";
+      failed.cooldownUntil = 0;
+
+      pulse(failed.id, "accent", 750);
+      pulse("proxy", "accent", 600);
+      spawnPacket("error", failedIdx, "accent", 440, "502");
+
+      pushLog(`${failed.host} dropped (502 / CORS block) → marking node offline`, "ev-warn");
+
+      const nextIdx = findNextHealthyIndex(failedIdx);
+      if (nextIdx === -1) {
+        enterDegradedMode("last upstream node went offline — entering degraded mode");
+        return;
+      }
+
+      const handoffMs = 178 + Math.floor(Math.random() * 24);
+      const nextNode = state.nodes[nextIdx];
+      state.activeIndex = nextIdx;
+      state.failoverCount += 1;
+      state.playback = "handoff";
+      state.handoffMs = handoffMs;
+      state.handoffUntil = now + 760;
+      state.bufferSec = Math.max(8.2, state.bufferSec - 0.55);
+
+      updateReadouts();
+
+      schedule(REDUCED_MOTION ? 0 : 210, () => {
+        if (state.activeIndex !== nextIdx) return;
+        pulse("proxy", "teal", 550);
+        pulse(nextNode.id, "teal", 750);
+        spawnPacket("stream", nextIdx, "teal", 950);
+        pushLog(
+          `rerouted range stream → ${nextNode.host} (${handoffMs} ms absorbed by buffer)`,
+          "ev-s2s"
+        );
+        if (REDUCED_MOTION) {
+          state.playback = "playing";
+          updateReadouts();
+          render(performance.now());
+        }
+      });
+
+      if (REDUCED_MOTION) render(now);
+    }
+
+    function triggerFailAll(): void {
+      clearScheduled();
+      state.nodes[0].status = "rate_limited";
+      state.nodes[0].cooldownUntil = 0;
+      state.nodes[1].status = "offline";
+      state.nodes[1].cooldownUntil = 0;
+      state.nodes[2].status = "offline";
+      state.nodes[2].cooldownUntil = 0;
+
+      state.nodes.forEach((n, idx) => {
+        pulse(n.id, idx === 0 ? "ochre" : "accent", 700);
+        spawnPacket(
+          "error",
+          idx,
+          idx === 0 ? "ochre" : "accent",
+          420 + idx * 70,
+          idx === 0 ? "429" : "502"
+        );
+      });
+
+      if (REDUCED_MOTION) {
+        state.bufferSec = 0;
+      }
+
+      enterDegradedMode("all 3 upstream nodes failed (429 / 502) — edge returned 503");
+    }
+
+    function triggerRestorePool(): void {
+      clearScheduled();
+      const now = performance.now();
+
+      state.nodes.forEach((n) => {
+        n.status = "healthy";
+        n.cooldownUntil = 0;
+        pulse(n.id, "teal", 650);
+      });
+
+      state.activeIndex = 0;
+      state.playback = "playing";
+      state.handoffUntil = 0;
+      state.backoffStep = 0;
+      state.nextProbeAt = 0;
+      state.bufferSec = Math.max(state.bufferSec, 9.6);
+      state.packets = [];
+
+      pulse("proxy", "teal", 650);
+      pulse("browser", "teal", 650);
+      spawnPacket("stream", 0, "teal", 920);
+
+      pushLog("pool restored (3/3 healthy) · streaming resumed via inv.eu-1", "ev-s2s");
+      updateReadouts();
+      if (REDUCED_MOTION) {
+        state.bufferSec = BUFFER_TARGET;
+        render(now);
+      }
+    }
+
+    function stepSimulation(now: number): void {
+      const dt = Math.min(0.1, Math.max(0, (now - state.lastFrame) / 1000));
+      state.lastFrame = now;
+      state.wavePhase = now * 0.004;
+
+      state.nodes.forEach((node) => {
+        if (
+          node.status === "rate_limited" &&
+          node.cooldownUntil > 0 &&
+          now >= node.cooldownUntil
+        ) {
+          node.status = "healthy";
+          node.cooldownUntil = 0;
+          pulse(node.id, "teal", 600);
+          pushLog(`${node.host} 429 cooldown expired → returned to standby pool`, "ev-s2s");
+
+          if (state.activeIndex === -1) {
+            const recoveredIdx = state.nodes.indexOf(node);
+            state.activeIndex = recoveredIdx;
+            state.playback = "playing";
+            state.backoffStep = 0;
+            state.bufferSec = Math.max(state.bufferSec, 8.8);
+            pushLog(`resumed stream automatically via recovered node ${node.host}`, "ev-s2s");
+            updateReadouts();
+          }
+        }
+      });
+
+      if (state.playback === "handoff" && now >= state.handoffUntil) {
+        state.playback = "playing";
+        updateReadouts();
+      }
+
+      if (state.activeIndex >= 0) {
+        const target =
+          state.playback === "handoff" ? BUFFER_TARGET - 0.5 : BUFFER_TARGET;
+        const diff = target - state.bufferSec;
+        state.bufferSec += diff * Math.min(1, dt * 1.45);
+        state.bufferSec = Math.max(0, Math.min(BUFFER_MAX, state.bufferSec));
+
+        if (now - state.lastStreamSpawn >= 430) {
+          state.lastStreamSpawn = now;
+          spawnPacket("stream", state.activeIndex, "teal", 1120);
+        }
+      } else if (state.playback === "draining") {
+        state.bufferSec = Math.max(0, state.bufferSec - dt * 7.8);
+        if (state.bufferSec <= 0.02) {
+          state.bufferSec = 0;
+          state.playback = "paused";
+          pulse("browser", "accent", 650);
+          pushLog("buffer reached 0.0 s — Zustand paused cleanly (backoff retry 2s)", "ev-warn");
+          updateReadouts();
+        }
+      } else if (state.playback === "paused") {
+        if (state.nextProbeAt > 0 && now >= state.nextProbeAt) {
+          const probeTargetIdx = state.backoffStep % state.nodes.length;
+          const waitSec =
+            BACKOFF_SCHEDULE_SEC[
+              Math.min(state.backoffStep, BACKOFF_SCHEDULE_SEC.length - 1)
+            ];
+          spawnPacket("probe", probeTargetIdx, "ochre", 620, "probe");
+          pulse("proxy", "ochre", 420);
+          pushLog(
+            `backoff probe → ${state.nodes[probeTargetIdx].host} unavailable · next retry in ${waitSec}s`,
+            "ev-tool"
+          );
+          state.backoffStep = Math.min(
+            state.backoffStep + 1,
+            BACKOFF_SCHEDULE_SEC.length - 1
+          );
+          state.nextProbeAt = now + 3400;
+          updateReadouts();
+        }
+      }
+    }
+
+    function drawLinePath(
+      points: Point[],
+      strokeStyle: string,
+      lineWidth: number,
+      dashed: number[] | null
+    ): void {
+      ctx.save();
+      ctx.beginPath();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      if (dashed) ctx.setLineDash(dashed);
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawNodeDot(
+      id: string,
+      x: number,
+      y: number,
+      fillColor: string,
+      radius: number,
+      now: number,
+      hollow: boolean
+    ): void {
+      const p = state.pulses.get(id);
+      if (p && p.until > now) {
+        const ratio = (p.until - now) / p.duration;
+        ctx.save();
+        ctx.beginPath();
+        ctx.strokeStyle = resolveColor(p.colorKey);
+        ctx.globalAlpha = Math.max(0.12, Math.min(0.6, ratio));
+        ctx.lineWidth = 1.4;
+        ctx.arc(x, y, 9.5 + (1 - ratio) * 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.beginPath();
+      ctx.fillStyle = palette.paper;
+      ctx.arc(x, y, radius + 3.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      if (hollow) {
+        ctx.strokeStyle = fillColor;
+        ctx.lineWidth = 1.75;
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = fillColor;
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawBreakMark(x: number, y: number, color: string): void {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.lineCap = "round";
+      const s = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(x - s, y - s);
+      ctx.lineTo(x + s, y + s);
+      ctx.moveTo(x + s, y - s);
+      ctx.lineTo(x - s, y + s);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawMiniEq(
+      cx: number,
+      cy: number,
+      playing: boolean,
+      color: string
+    ): void {
+      const bars = 4;
+      const gap = 4.2;
+      const startX = cx - ((bars - 1) * gap) / 2;
+      ctx.save();
+      ctx.strokeStyle = playing ? color : palette.ruleStrong;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = "round";
+
+      for (let i = 0; i < bars; i++) {
+        const h = playing
+          ? 3.2 + Math.abs(Math.sin(state.wavePhase * 2.4 + i * 1.25)) * 5.6
+          : 2.0;
+        ctx.beginPath();
+        ctx.moveTo(startX + i * gap, cy - h * 0.5);
+        ctx.lineTo(startX + i * gap, cy + h * 0.5);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawBufferBar(
+      cx: number,
+      y: number,
+      barWidth: number,
+      subFont: string
+    ): void {
+      const ratio = Math.max(0, Math.min(1, state.bufferSec / BUFFER_MAX));
+      const x0 = Math.round(cx - barWidth / 2);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.strokeStyle = palette.ruleStrong;
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = "round";
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x0 + barWidth, y);
+      ctx.stroke();
+
+      if (ratio > 0.005) {
+        const fillColor =
+          state.bufferSec > 4.5
+            ? palette.teal
+            : state.bufferSec > 1.2
+            ? palette.ochre
+            : palette.accent;
+        ctx.beginPath();
+        ctx.strokeStyle = fillColor;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = "round";
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x0 + barWidth * ratio, y);
+        ctx.stroke();
+      }
+
+      ctx.font = subFont;
+      ctx.textAlign = "center";
+      ctx.fillStyle = state.playback === "paused" ? palette.accent : palette.muted;
+      const label =
+        state.playback === "paused"
+          ? "0.0 s · paused"
+          : `${state.bufferSec.toFixed(1)} s buffered`;
+      ctx.fillText(label, cx, y + 15);
+      ctx.restore();
+    }
+
+    function render(now: number): void {
+      ctx.clearRect(0, 0, width, height);
+
+      const layout = getLayout();
+      const labelFont = layout.compact
+        ? '500 10px "IBM Plex Mono", monospace'
+        : '500 11px "IBM Plex Mono", monospace';
+      const subFont = layout.compact
+        ? '400 9px "IBM Plex Mono", monospace'
+        : '400 10px "IBM Plex Mono", monospace';
+
+      const mainHealthy = state.activeIndex >= 0;
+      drawLinePath(
+        [layout.proxy, layout.browser],
+        mainHealthy ? palette.teal : palette.rule,
+        mainHealthy ? 1.75 : 1.2,
+        mainHealthy ? null : [4, 4]
+      );
+
+      const midLinkX = (layout.browser.x + layout.proxy.x) / 2;
+      ctx.save();
+      ctx.strokeStyle = mainHealthy ? palette.teal : palette.ruleStrong;
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(midLinkX + 3.5, layout.proxy.y - 3.5);
+      ctx.lineTo(midLinkX - 2.5, layout.proxy.y);
+      ctx.lineTo(midLinkX + 3.5, layout.proxy.y + 3.5);
+      ctx.stroke();
+      ctx.restore();
+
+      const drawOrder = [0, 1, 2].sort(
+        (a, b) => (a === state.activeIndex ? 1 : 0) - (b === state.activeIndex ? 1 : 0)
+      );
+
+      drawOrder.forEach((idx) => {
+        const node = state.nodes[idx];
+        const isActive = idx === state.activeIndex;
+        const pts = getNodeToProxyPath(layout, idx);
+
+        if (isActive) {
+          drawLinePath(pts, palette.teal, 1.75, null);
+        } else if (node.status === "rate_limited") {
+          drawLinePath(pts, palette.ochre, 1.2, [4, 4]);
+        } else if (node.status === "offline") {
+          drawLinePath(pts, palette.accent, 1.1, [2, 5]);
+          const u = layout.upstream[idx];
+          drawBreakMark((layout.trunkX + u.x) / 2, u.y, palette.accent);
+        } else {
+          drawLinePath(pts, palette.rule, 1.2, null);
+        }
+      });
+
+      state.packets = state.packets.filter((pkt) => {
+        const t = (now - pkt.start) / pkt.duration;
+        if (t >= 1) return false;
+
+        let pts: Point[];
+        if (pkt.kind === "stream") {
+          pts = getStreamPath(layout, pkt.nodeIdx);
+        } else if (pkt.kind === "error") {
+          pts = getNodeToProxyPath(layout, pkt.nodeIdx);
+        } else {
+          pts = getProxyToNodePath(layout, pkt.nodeIdx);
+        }
+
+        const pos = samplePolyline(pts, t);
+        const color = resolveColor(pkt.colorKey);
+
+        ctx.save();
+        if (pkt.kind === "probe") {
+          ctx.beginPath();
+          ctx.fillStyle = palette.paper;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.arc(pos.x, pos.y, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.fillStyle = color;
+          ctx.arc(pos.x, pos.y, pkt.kind === "error" ? 4.2 : 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (pkt.label) {
+          ctx.font = subFont;
+          ctx.fillStyle = color;
+          ctx.textAlign = "center";
+          ctx.fillText(pkt.label, pos.x, pos.y - 8);
+        }
+        ctx.restore();
+        return true;
+      });
+
+      if (REDUCED_MOTION && state.activeIndex >= 0) {
+        const staticPts = getStreamPath(layout, state.activeIndex);
+        [0.35, 0.72].forEach((t) => {
+          const pos = samplePolyline(staticPts, t);
+          ctx.beginPath();
+          ctx.fillStyle = palette.teal;
+          ctx.arc(pos.x, pos.y, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      const browserPlaying = state.playback !== "paused";
+      const browserDotColor = browserPlaying ? palette.teal : palette.accent;
+      drawNodeDot(
+        "browser",
+        layout.browser.x,
+        layout.browser.y,
+        browserDotColor,
+        4.4,
+        now,
+        !browserPlaying
+      );
+
+      ctx.textAlign = "center";
+      ctx.font = labelFont;
+      ctx.fillStyle = palette.ink;
+      ctx.fillText(
+        layout.compact ? "Browser" : "Browser Audio",
+        layout.browser.x,
+        layout.browser.y - 25
+      );
+      ctx.font = subFont;
+      ctx.fillStyle = palette.muted;
+      ctx.fillText("Zustand", layout.browser.x, layout.browser.y - 12);
+
+      drawMiniEq(layout.browser.x, layout.browser.y + 18, browserPlaying, palette.teal);
+      drawBufferBar(
+        layout.browser.x,
+        layout.browser.y + 34,
+        layout.compact ? 74 : 98,
+        subFont
+      );
+
+      const proxyColor =
+        state.activeIndex >= 0
+          ? state.playback === "handoff"
+            ? palette.ochre
+            : palette.ink
+          : palette.accent;
+      drawNodeDot("proxy", layout.proxy.x, layout.proxy.y, proxyColor, 4.6, now, false);
+
+      ctx.textAlign = "center";
+      ctx.font = labelFont;
+      ctx.fillStyle = palette.ink;
+      ctx.fillText(
+        layout.compact ? "Edge Proxy" : "Vercel Edge Proxy",
+        layout.proxy.x,
+        layout.proxy.y - 25
+      );
+
+      ctx.font = subFont;
+      if (state.playback === "handoff") {
+        ctx.fillStyle = palette.ochre;
+        ctx.fillText(`failover ${state.handoffMs} ms`, layout.proxy.x, layout.proxy.y - 12);
+      } else if (state.activeIndex === -1) {
+        ctx.fillStyle = palette.accent;
+        ctx.fillText("503 · backoff", layout.proxy.x, layout.proxy.y - 12);
+      } else {
+        ctx.fillStyle = palette.muted;
+        ctx.fillText("rotating pool", layout.proxy.x, layout.proxy.y - 12);
+      }
+
+      state.nodes.forEach((node, idx) => {
+        const pos = layout.upstream[idx];
+        const isActive = idx === state.activeIndex;
+
+        let dotColor = palette.muted;
+        let statusColor = palette.muted;
+        let statusText = `standby · ${node.rttMs} ms`;
+        let hollow = false;
+
+        if (isActive) {
+          dotColor = palette.teal;
+          statusColor = palette.teal;
+          statusText = `active · ${node.rttMs} ms`;
+        } else if (node.status === "rate_limited") {
+          dotColor = palette.ochre;
+          statusColor = palette.ochre;
+          if (node.cooldownUntil > now) {
+            const secsLeft = Math.max(1, Math.ceil((node.cooldownUntil - now) / 1000));
+            statusText = `${layout.compact ? "429 · " : "429 cooldown · "}${secsLeft}s`;
+          } else {
+            statusText = "429 cooldown";
+          }
+          hollow = true;
+        } else if (node.status === "offline") {
+          dotColor = palette.accent;
+          statusColor = palette.accent;
+          statusText = layout.compact ? "offline (502)" : "offline · 502 / CORS";
+          hollow = true;
+        }
+
+        drawNodeDot(node.id, pos.x, pos.y, dotColor, isActive ? 4.6 : 3.8, now, hollow);
+
+        const textX = pos.x + (layout.compact ? 11 : 14);
+        ctx.textAlign = "left";
+        ctx.font = labelFont;
+        ctx.fillStyle = node.status === "offline" ? palette.muted : palette.ink;
+        const titleStr = layout.compact
+          ? `${node.label} (${node.shortHost})`
+          : `${node.label} (${node.host})`;
+        ctx.fillText(titleStr, textX, pos.y - 2);
+
+        ctx.font = subFont;
+        ctx.fillStyle = statusColor;
+        ctx.fillText(statusText, textX, pos.y + 12);
+      });
+    }
+
+    function frame(now: number): void {
+      stepSimulation(now);
+      render(now);
+      if (!REDUCED_MOTION) {
+        window.requestAnimationFrame(frame);
+      }
+    }
+
+    actionButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.getAttribute("data-fo-action");
+        if (action === "ratelimit") triggerRateLimit();
+        if (action === "drop") triggerDropNode();
+        if (action === "failall") triggerFailAll();
+        if (action === "restore") triggerRestorePool();
+      });
+    });
+
+    window.addEventListener("kartik:themechange", (event) => {
+      const detail = (event as CustomEvent<{ palette?: EditorialPalette }>).detail;
+      palette = detail?.palette ?? readLivePalette();
+      render(performance.now());
+    });
+
+    window.addEventListener("resize", () => {
+      resizeCanvas();
+      render(performance.now());
+    });
+
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        render(performance.now());
+      });
+    }
+
+    resizeCanvas();
+    updateReadouts();
+    pushLog("streaming via Node A (inv.eu-1) · 12.4 s audio buffer warm", "ev-s2s");
+
+    if (!REDUCED_MOTION) {
+      spawnPacket("stream", 0, "teal", 1120);
+      window.requestAnimationFrame(frame);
+    } else {
+      render(performance.now());
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initFailoverDemo);
+  } else {
+    initFailoverDemo();
+  }
+</script>

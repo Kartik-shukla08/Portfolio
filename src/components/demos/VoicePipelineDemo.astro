@@ -1,0 +1,1076 @@
+---
+// Interactive Eve Voice AI Latency & Control-Plane Simulation
+---
+
+<section class="interactive-stage wide" aria-labelledby="voice-stage-heading">
+  <h2 id="voice-stage-heading" class="section-label">
+    Interactive wire trace · Eve vs. cascaded voice
+  </h2>
+
+  <div class="stage-controls" role="group" aria-label="Voice pipeline architecture">
+    <span class="control-label">Pipeline:</span>
+    <button
+      type="button"
+      class="text-toggle is-active"
+      data-voice-mode="s2s"
+      aria-pressed="true"
+    >
+      Bidirectional S2S (Eve)
+    </button>
+    <span class="control-sep" aria-hidden="true">/</span>
+    <button
+      type="button"
+      class="text-toggle"
+      data-voice-mode="cascaded"
+      aria-pressed="false"
+    >
+      Cascaded (STT → LLM → TTS)
+    </button>
+  </div>
+
+  <div class="canvas-wrap">
+    <canvas
+      id="voice-canvas"
+      role="img"
+      aria-label="Interactive pipeline diagram showing audio frames, CRM webhook calls, and warm-transfer legs between Caller, Twilio, WebSocket Bridge, Grok S2S, Supabase, and Live Staff"
+    ></canvas>
+  </div>
+
+  <div class="stage-actions" role="group" aria-label="Simulate a call event">
+    <button type="button" class="action-link" data-voice-action="speak">
+      Speak a sentence
+    </button>
+    <button type="button" class="action-link" data-voice-action="bargein">
+      Interrupt mid-reply
+    </button>
+    <button type="button" class="action-link" data-voice-action="toolcall">
+      Run CRM tool mid-call
+    </button>
+    <button type="button" class="action-link" data-voice-action="transfer">
+      Warm transfer to human
+    </button>
+  </div>
+
+  <div class="wire-meta">
+    <span>
+      Response latency: <strong id="voice-latency-readout" class="mono-stat">~380 ms</strong>
+    </span>
+    <span>
+      Call state: <strong id="voice-state-readout" class="mono-stat">listening</strong>
+    </span>
+  </div>
+
+  <ol id="voice-log" class="wire-log" aria-live="polite"></ol>
+
+  <p class="stage-caption">
+    Try interrupting Eve mid-reply in both modes: watch the red <code>clear</code> control frame flush Twilio’s outbound audio buffer in S2S mode versus stale TTS audio bleeding over the caller in the cascade.
+  </p>
+</section>
+
+<script>
+  import { readLivePalette, type EditorialPalette } from "../../scripts/theme-palette";
+
+  type ColorToken = keyof EditorialPalette;
+  type VoiceMode = "s2s" | "cascaded";
+
+  interface PipelineNode {
+    id: string;
+    label: string;
+    sub: string;
+    x: number;
+    y: number;
+  }
+
+  interface Packet {
+    fromId: string;
+    toId: string;
+    colorKey: ColorToken;
+    label: string;
+    start: number;
+    duration: number;
+  }
+
+  function initVoiceDemo(): void {
+    const canvasEl = document.getElementById("voice-canvas") as HTMLCanvasElement | null;
+    const logEl = document.getElementById("voice-log");
+    const latencyEl = document.getElementById("voice-latency-readout");
+    const stateEl = document.getElementById("voice-state-readout");
+    const modeButtons = document.querySelectorAll<HTMLButtonElement>("[data-voice-mode]");
+    const actionButtons = document.querySelectorAll<HTMLButtonElement>("[data-voice-action]");
+
+    if (!canvasEl || !canvasEl.getContext) return;
+    const canvas: HTMLCanvasElement = canvasEl;
+    const maybeCtx = canvas.getContext("2d");
+    if (!maybeCtx) return;
+    const ctx: CanvasRenderingContext2D = maybeCtx;
+
+    let palette: EditorialPalette = readLivePalette();
+
+    function colorFor(token?: ColorToken | null): string {
+      if (!token) return palette.ink;
+      return palette[token] || palette.ink;
+    }
+
+    const reducedMotionQuery = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+    let prefersReducedMotion = reducedMotionQuery ? reducedMotionQuery.matches : false;
+
+    let width = 760;
+    let height = 210;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let rafId: number | null = null;
+    let userHasInteracted = false;
+
+    const voice: {
+      mode: VoiceMode;
+      state: string;
+      activeAction: string | null;
+      packets: Packet[];
+      timers: number[];
+      activeNodes: Map<string, { colorKey: ColorToken; until: number; duration: number }>;
+      activeEdges: Map<string, { colorKey: ColorToken; until: number }>;
+      wavePhase: number;
+      callerTalkingUntil: number;
+      eveTalkingUntil: number;
+      humanBridged: boolean;
+    } = {
+      mode: "s2s",
+      state: "listening",
+      activeAction: null,
+      packets: [],
+      timers: [],
+      activeNodes: new Map(),
+      activeEdges: new Map(),
+      wavePhase: 0,
+      callerTalkingUntil: 0,
+      eveTalkingUntil: 0,
+      humanBridged: false,
+    };
+
+    function edgeKey(aId: string, bId: string): string {
+      return aId < bId ? `${aId}|${bId}` : `${bId}|${aId}`;
+    }
+
+    function resizeCanvas(): void {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
+      width = Math.max(280, Math.floor(rect.width));
+      height = Math.max(190, Math.floor(rect.height));
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      paintNow();
+    }
+
+    function getNodes(): Record<string, PipelineNode> {
+      const isCompact = width < 520;
+      const topY = Math.round(height * 0.36);
+      const bottomY = Math.round(height * 0.76);
+
+      if (voice.mode === "s2s") {
+        const padX = isCompact ? 30 : 66;
+        const span = width - padX * 2;
+        return {
+          caller: {
+            id: "caller",
+            label: "Caller",
+            sub: isCompact ? "phone" : "phone / WebRTC",
+            x: padX,
+            y: topY,
+          },
+          twilio: {
+            id: "twilio",
+            label: "Twilio",
+            sub: isCompact ? "Streams" : "Media Streams",
+            x: padX + span * 0.33,
+            y: topY,
+          },
+          bridge: {
+            id: "bridge",
+            label: "WS Bridge",
+            sub: isCompact ? "μ-law" : "μ-law ↔ PCM",
+            x: padX + span * 0.67,
+            y: topY,
+          },
+          model: {
+            id: "model",
+            label: "Grok S2S",
+            sub: isCompact ? "audio" : "direct audio",
+            x: padX + span,
+            y: topY,
+          },
+          staff: {
+            id: "staff",
+            label: "Live Staff",
+            sub: isCompact ? "transfer" : "warm transfer",
+            x: padX + span * 0.33,
+            y: bottomY,
+          },
+          crm: {
+            id: "crm",
+            label: isCompact ? "Supabase" : "Supabase + Oscar",
+            sub: isCompact ? "CRM hooks" : "CRM webhooks",
+            x: padX + span * 0.67,
+            y: bottomY,
+          },
+        };
+      }
+
+      const padX = isCompact ? 26 : 58;
+      const span = width - padX * 2;
+      return {
+        caller: {
+          id: "caller",
+          label: "Caller",
+          sub: "phone",
+          x: padX,
+          y: topY,
+        },
+        twilio: {
+          id: "twilio",
+          label: "Twilio",
+          sub: isCompact ? "audio" : "audio in/out",
+          x: padX + span * 0.25,
+          y: topY,
+        },
+        stt: {
+          id: "stt",
+          label: "STT",
+          sub: isCompact ? "+420ms" : "+420 ms",
+          x: padX + span * 0.5,
+          y: topY,
+        },
+        llm: {
+          id: "llm",
+          label: "LLM",
+          sub: isCompact ? "+860ms" : "+860 ms",
+          x: padX + span * 0.75,
+          y: topY,
+        },
+        tts: {
+          id: "tts",
+          label: "TTS",
+          sub: isCompact ? "+540ms" : "+540 ms",
+          x: padX + span,
+          y: topY,
+        },
+        staff: {
+          id: "staff",
+          label: "Live Staff",
+          sub: isCompact ? "transfer" : "warm transfer",
+          x: padX + span * 0.25,
+          y: bottomY,
+        },
+        crm: {
+          id: "crm",
+          label: isCompact ? "Supabase" : "Supabase + Oscar",
+          sub: isCompact ? "CRM hooks" : "CRM webhooks",
+          x: padX + span * 0.75,
+          y: bottomY,
+        },
+      };
+    }
+
+    function setRunningAction(actionName: string | null): void {
+      voice.activeAction = actionName;
+      actionButtons.forEach((btn) => {
+        const isRunning =
+          actionName !== null &&
+          btn.getAttribute("data-voice-action") === actionName;
+        btn.classList.toggle("is-running", isRunning);
+      });
+    }
+
+    function clearScheduled(): void {
+      while (voice.timers.length) {
+        const id = voice.timers.pop();
+        if (id !== undefined) window.clearTimeout(id);
+      }
+      voice.packets = [];
+      voice.activeNodes.clear();
+      voice.activeEdges.clear();
+      voice.callerTalkingUntil = 0;
+      voice.eveTalkingUntil = 0;
+    }
+
+    function schedule(delayMs: number, fn: () => void): void {
+      const id = window.setTimeout(() => {
+        const idx = voice.timers.indexOf(id);
+        if (idx !== -1) voice.timers.splice(idx, 1);
+        fn();
+        ensureVisualUpdate();
+      }, delayMs);
+      voice.timers.push(id);
+    }
+
+    function scheduleSettlePaint(delayMs: number): void {
+      if (!prefersReducedMotion) return;
+      schedule(delayMs + 20, () => {});
+    }
+
+    function formatDelta(ms: number): string {
+      return "+" + String(Math.round(ms)).padStart(4, " ") + " ms";
+    }
+
+    function pushLog(deltaMs: number | string, text: string, cls?: string): void {
+      if (!logEl) return;
+      const li = document.createElement("li");
+      const ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent =
+        typeof deltaMs === "number" ? formatDelta(deltaMs) : String(deltaMs);
+
+      const msg = document.createElement("span");
+      if (cls) msg.className = cls;
+      msg.textContent = text;
+
+      li.appendChild(ts);
+      li.appendChild(msg);
+      logEl.appendChild(li);
+
+      while (logEl.children.length > 5 && logEl.firstChild) {
+        logEl.removeChild(logEl.firstChild);
+      }
+    }
+
+    function resetLog(): void {
+      if (logEl) logEl.innerHTML = "";
+    }
+
+    function setVoiceState(stateText: string, latencyText?: string): void {
+      voice.state = stateText;
+      if (stateEl) stateEl.textContent = stateText;
+      if (latencyText && latencyEl) latencyEl.textContent = latencyText;
+    }
+
+    function pulseNode(
+      nodeId: string,
+      colorKey: ColorToken,
+      durationMs: number
+    ): void {
+      voice.activeNodes.set(nodeId, {
+        colorKey,
+        until: performance.now() + durationMs,
+        duration: durationMs,
+      });
+      scheduleSettlePaint(durationMs);
+    }
+
+    function highlightEdge(
+      fromId: string,
+      toId: string,
+      colorKey: ColorToken,
+      durationMs: number
+    ): void {
+      voice.activeEdges.set(edgeKey(fromId, toId), {
+        colorKey,
+        until: performance.now() + durationMs,
+      });
+      scheduleSettlePaint(durationMs);
+    }
+
+    function spawnPacket(
+      fromId: string,
+      toId: string,
+      colorKey: ColorToken,
+      durationMs: number,
+      label?: string
+    ): void {
+      const now = performance.now();
+      voice.packets.push({
+        fromId,
+        toId,
+        colorKey,
+        label: label || "",
+        start: now,
+        duration: durationMs,
+      });
+      highlightEdge(fromId, toId, colorKey, Math.max(durationMs, 260));
+      scheduleSettlePaint(durationMs);
+    }
+
+    function setSpeakerWindow(who: "caller" | "eve", durationMs: number): void {
+      const until = performance.now() + durationMs;
+      if (who === "caller") {
+        voice.callerTalkingUntil = until;
+      } else {
+        voice.eveTalkingUntil = until;
+      }
+      scheduleSettlePaint(durationMs);
+    }
+
+    function runSpeakScenario(): void {
+      clearScheduled();
+      resetLog();
+      voice.humanBridged = false;
+      setRunningAction("speak");
+      setSpeakerWindow("caller", 700);
+
+      if (voice.mode === "s2s") {
+        setVoiceState("streaming audio", "~380 ms");
+        pushLog(0, "caller finishes speaking (8 kHz μ-law frames → Twilio)", "");
+        pulseNode("caller", "ink", 520);
+        spawnPacket("caller", "twilio", "ink", 240);
+
+        schedule(210, () => {
+          pulseNode("twilio", "teal", 320);
+          spawnPacket("twilio", "bridge", "teal", 200);
+        });
+        schedule(390, () => {
+          pushLog(110, "ws-bridge streams raw frames directly into Grok S2S", "ev-s2s");
+          pulseNode("bridge", "teal", 340);
+          spawnPacket("bridge", "model", "teal", 220);
+        });
+        schedule(630, () => {
+          pushLog(380, "first S2S audio frame returns — Eve starts speaking", "ev-s2s");
+          setSpeakerWindow("eve", 1700);
+          setVoiceState("Eve speaking", "380 ms");
+          pulseNode("model", "teal", 700);
+          spawnPacket("model", "bridge", "teal", 220);
+        });
+        schedule(850, () => {
+          pulseNode("bridge", "teal", 260);
+          spawnPacket("bridge", "twilio", "teal", 200);
+        });
+        schedule(1050, () => {
+          pulseNode("caller", "teal", 700);
+          spawnPacket("twilio", "caller", "teal", 220);
+        });
+        schedule(1420, () => {
+          spawnPacket("model", "bridge", "teal", 220);
+          schedule(200, () => {
+            spawnPacket("bridge", "twilio", "teal", 200);
+          });
+          schedule(390, () => {
+            spawnPacket("twilio", "caller", "teal", 220);
+          });
+        });
+        schedule(2360, () => {
+          setVoiceState("listening", "380 ms");
+          setRunningAction(null);
+        });
+      } else {
+        setVoiceState("waiting on STT…", "~1,860 ms");
+        pushLog(0, "caller finishes speaking — waiting for silence endpoint", "");
+        pulseNode("caller", "ink", 520);
+        spawnPacket("caller", "twilio", "ink", 260);
+
+        schedule(280, () => {
+          pulseNode("twilio", "muted", 420);
+          spawnPacket("twilio", "stt", "muted", 360);
+        });
+        schedule(700, () => {
+          setVoiceState("STT transcribing…", "1,860 ms");
+          pushLog(460, "STT finishes transcript → sends text prompt to LLM", "ev-warn");
+          pulseNode("stt", "ochre", 620);
+          spawnPacket("stt", "llm", "ochre", 480);
+        });
+        schedule(1280, () => {
+          setVoiceState("LLM generating…", "1,860 ms");
+          pushLog(1320, "LLM finishes first sentence → forwards text to TTS", "ev-warn");
+          pulseNode("llm", "accent", 620);
+          spawnPacket("llm", "tts", "accent", 480);
+        });
+        schedule(1880, () => {
+          setVoiceState("Eve speaking (late)", "1,860 ms");
+          pushLog(1860, "TTS emits first audio byte — 1.86 s of awkward silence passed", "ev-warn");
+          setSpeakerWindow("eve", 1350);
+          pulseNode("tts", "accent", 620);
+          spawnPacket("tts", "twilio", "accent", 340);
+        });
+        schedule(2240, () => {
+          pulseNode("caller", "accent", 600);
+          spawnPacket("twilio", "caller", "accent", 260);
+        });
+        schedule(3250, () => {
+          setVoiceState("listening", "1,860 ms");
+          setRunningAction(null);
+        });
+      }
+
+      ensureVisualUpdate();
+    }
+
+    function runBargeInScenario(): void {
+      clearScheduled();
+      resetLog();
+      voice.humanBridged = false;
+      setRunningAction("bargein");
+      setSpeakerWindow("eve", 520);
+
+      if (voice.mode === "s2s") {
+        setVoiceState("Eve speaking", "~380 ms");
+        pushLog(0, "Eve is mid-sentence streaming audio to Twilio playback buffer", "ev-s2s");
+        pulseNode("model", "teal", 420);
+        spawnPacket("model", "bridge", "teal", 260);
+        spawnPacket("bridge", "twilio", "teal", 260);
+
+        schedule(450, () => {
+          setSpeakerWindow("caller", 900);
+          voice.eveTalkingUntil = 0;
+          setVoiceState("barge-in · buffer flushed", "45 ms cancel");
+          pushLog(45, "caller interrupts! bridge sends Twilio `clear` frame to flush audio", "ev-warn");
+          pulseNode("caller", "accent", 650);
+          pulseNode("bridge", "accent", 480);
+          spawnPacket("caller", "twilio", "accent", 220);
+          spawnPacket("bridge", "twilio", "accent", 280, "clear");
+        });
+        schedule(760, () => {
+          pushLog(95, "Grok S2S truncates active turn & listens to caller’s new intent", "ev-s2s");
+          pulseNode("twilio", "accent", 360);
+          pulseNode("model", "teal", 480);
+          spawnPacket("twilio", "bridge", "teal", 200);
+          spawnPacket("bridge", "model", "teal", 220);
+        });
+        schedule(1400, () => {
+          setVoiceState("listening cleanly", "45 ms cancel");
+          setRunningAction(null);
+        });
+      } else {
+        setVoiceState("overlapping audio", "680 ms bleed");
+        pushLog(0, "TTS already queued 1.2 s of buffered audio down the line", "ev-warn");
+        pulseNode("tts", "accent", 520);
+        spawnPacket("tts", "twilio", "accent", 420);
+
+        schedule(450, () => {
+          setSpeakerWindow("caller", 900);
+          setSpeakerWindow("eve", 620);
+          pushLog(280, "caller interrupts — stale TTS chunks keep playing over them", "ev-warn");
+          pulseNode("caller", "accent", 620);
+          spawnPacket("caller", "twilio", "ink", 260);
+          spawnPacket("twilio", "caller", "accent", 380);
+        });
+        schedule(1060, () => {
+          pushLog(680, "pipeline finally cancels TTS + restarts STT from scratch", "ev-warn");
+          pulseNode("stt", "muted", 460);
+          setVoiceState("restarting cascade", "680 ms bleed");
+        });
+        schedule(1680, () => {
+          setRunningAction(null);
+        });
+      }
+
+      ensureVisualUpdate();
+    }
+
+    function runToolCallScenario(): void {
+      clearScheduled();
+      resetLog();
+      voice.humanBridged = false;
+      setRunningAction("toolcall");
+      setSpeakerWindow("caller", 520);
+
+      if (voice.mode === "s2s") {
+        setVoiceState("mid-call tool execution", "async · non-blocking");
+        pushLog(0, "caller asks to book a preview slot for Thursday", "");
+        pulseNode("caller", "ink", 420);
+        spawnPacket("caller", "twilio", "ink", 200);
+        schedule(180, () => {
+          spawnPacket("twilio", "bridge", "teal", 200);
+        });
+        schedule(360, () => {
+          spawnPacket("bridge", "model", "teal", 200);
+        });
+
+        schedule(610, () => {
+          pushLog(240, "Grok S2S emits function call: book_preview(day='Thu')", "ev-tool");
+          pulseNode("model", "ochre", 560);
+          spawnPacket("model", "bridge", "ochre", 220);
+        });
+        schedule(880, () => {
+          pushLog(310, "WS bridge writes to Supabase + fires Oscar AI webhook async", "ev-tool");
+          pulseNode("bridge", "ochre", 540);
+          spawnPacket("bridge", "crm", "ochre", 280, "fn()");
+        });
+        schedule(1220, () => {
+          pushLog(490, "CRM returns confirmation JSON → injected back into active turn", "ev-s2s");
+          pulseNode("crm", "teal", 560);
+          spawnPacket("crm", "bridge", "teal", 240);
+        });
+        schedule(1500, () => {
+          spawnPacket("bridge", "model", "teal", 220);
+        });
+        schedule(1780, () => {
+          setSpeakerWindow("eve", 1150);
+          setVoiceState("confirmed on call", "490 ms end-to-end");
+          pushLog(620, "Eve confirms Thursday slot verbally — zero drop, zero dead air", "ev-s2s");
+          pulseNode("model", "teal", 560);
+          spawnPacket("model", "bridge", "teal", 200);
+          schedule(190, () => {
+            spawnPacket("bridge", "twilio", "teal", 200);
+          });
+          schedule(370, () => {
+            pulseNode("caller", "teal", 550);
+            spawnPacket("twilio", "caller", "teal", 200);
+          });
+        });
+        schedule(2960, () => {
+          setVoiceState("listening", "490 ms end-to-end");
+          setRunningAction(null);
+        });
+      } else {
+        setVoiceState("blocking on tool call", "2,410 ms stall");
+        pushLog(0, "caller requests booking → STT + LLM parses tool intent", "");
+        pulseNode("caller", "ink", 420);
+        spawnPacket("caller", "twilio", "ink", 220);
+        schedule(220, () => {
+          spawnPacket("twilio", "stt", "muted", 320);
+        });
+        schedule(540, () => {
+          pulseNode("stt", "ochre", 380);
+          spawnPacket("stt", "llm", "ochre", 380);
+        });
+        schedule(980, () => {
+          pushLog(1180, "LLM stalls conversation waiting for synchronous CRM webhook", "ev-warn");
+          pulseNode("llm", "ochre", 780);
+          spawnPacket("llm", "crm", "ochre", 420, "block");
+        });
+        schedule(1460, () => {
+          pulseNode("crm", "ochre", 450);
+          spawnPacket("crm", "llm", "ochre", 380);
+        });
+        schedule(1920, () => {
+          pushLog(2410, "TTS finally renders reply after 2.4 s of complete silence", "ev-warn");
+          setSpeakerWindow("eve", 920);
+          pulseNode("tts", "accent", 560);
+          spawnPacket("llm", "tts", "accent", 340);
+          schedule(340, () => {
+            spawnPacket("tts", "twilio", "accent", 280);
+          });
+          schedule(620, () => {
+            pulseNode("caller", "accent", 480);
+            spawnPacket("twilio", "caller", "accent", 240);
+          });
+        });
+        schedule(2960, () => {
+          setVoiceState("listening", "2,410 ms stall");
+          setRunningAction(null);
+        });
+      }
+
+      ensureVisualUpdate();
+    }
+
+    function runWarmTransferScenario(): void {
+      clearScheduled();
+      resetLog();
+      voice.humanBridged = false;
+      setRunningAction("transfer");
+      setVoiceState("initiating warm transfer", "zero-drop bridge");
+
+      pushLog(0, "caller asks to speak with a live rep on OneClick CRM", "");
+      pulseNode("caller", "ink", 450);
+      setSpeakerWindow("caller", 480);
+      spawnPacket("caller", "twilio", "ink", 220);
+
+      if (voice.mode === "s2s") {
+        schedule(230, () => {
+          spawnPacket("twilio", "bridge", "teal", 200);
+        });
+        schedule(450, () => {
+          pushLog(180, "WS bridge saves call summary & lead context to Supabase", "ev-tool");
+          pulseNode("bridge", "ochre", 520);
+          spawnPacket("bridge", "crm", "ochre", 280);
+        });
+        schedule(820, () => {
+          pushLog(420, "Twilio dials live staff leg & briefs rep before bridging", "ev-tool");
+          pulseNode("twilio", "ochre", 650);
+          spawnPacket("twilio", "staff", "ochre", 340, "bridge");
+        });
+        schedule(1280, () => {
+          voice.humanBridged = true;
+          setVoiceState("bridged to live staff", "0 dropped legs");
+          pushLog(790, "staff joins call · Eve cleanly detaches Media Stream socket", "ev-s2s");
+          pulseNode("staff", "teal", 900);
+          pulseNode("caller", "teal", 900);
+          spawnPacket("staff", "twilio", "teal", 260);
+          schedule(240, () => {
+            spawnPacket("twilio", "caller", "teal", 260);
+          });
+        });
+        schedule(2150, () => {
+          setRunningAction(null);
+        });
+      } else {
+        schedule(280, () => {
+          pushLog(340, "Twilio dials staff leg while caller waits on hold tone", "ev-warn");
+          pulseNode("twilio", "ochre", 560);
+          spawnPacket("twilio", "staff", "ochre", 420);
+        });
+        schedule(880, () => {
+          voice.humanBridged = true;
+          setVoiceState("bridged (slow handoff)", "1,420 ms");
+          pushLog(1420, "staff connected · call context arrives late after handoff", "ev-tool");
+          pulseNode("staff", "ochre", 760);
+          spawnPacket("staff", "twilio", "ochre", 320);
+          schedule(300, () => {
+            pulseNode("caller", "ochre", 520);
+            spawnPacket("twilio", "caller", "ochre", 280);
+          });
+        });
+        schedule(1980, () => {
+          setRunningAction(null);
+        });
+      }
+
+      ensureVisualUpdate();
+    }
+
+    function drawClampedText(
+      text: string,
+      x: number,
+      y: number,
+      margin = 6
+    ): void {
+      const textW = ctx.measureText(text).width;
+      const half = textW / 2;
+      const minX = margin + half;
+      const maxX = width - margin - half;
+      const drawX =
+        minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : width / 2;
+      ctx.textAlign = "center";
+      ctx.fillText(text, drawX, y);
+    }
+
+    function drawWaveform(
+      x: number,
+      y: number,
+      active: boolean,
+      colorKey: ColorToken
+    ): void {
+      const bars = 5;
+      const spacing = width < 520 ? 3.5 : 4.2;
+      const startX = x - ((bars - 1) * spacing) / 2;
+      ctx.strokeStyle = active ? colorFor(colorKey) : palette.ruleStrong;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = "round";
+
+      const staticPattern = [4, 7.5, 10, 6.5, 4];
+
+      for (let i = 0; i < bars; i++) {
+        let amp = 2.4;
+        if (active) {
+          amp = prefersReducedMotion
+            ? staticPattern[i]
+            : 3.5 + Math.abs(Math.sin(voice.wavePhase * 4.5 + i * 1.15)) * 8.5;
+        }
+        ctx.beginPath();
+        ctx.moveTo(startX + i * spacing, y - amp);
+        ctx.lineTo(startX + i * spacing, y + amp);
+        ctx.stroke();
+      }
+    }
+
+    function drawEdge(
+      a: PipelineNode,
+      b: PipelineNode,
+      dashed: boolean,
+      highlightColorKey: ColorToken | null,
+      now: number
+    ): void {
+      const activeEdge = voice.activeEdges.get(edgeKey(a.id, b.id));
+      let stroke = palette.ruleStrong;
+      let lineWidth = 1.15;
+      let alpha = dashed ? 0.78 : 0.9;
+
+      if (highlightColorKey) {
+        stroke = colorFor(highlightColorKey);
+        lineWidth = 1.9;
+        alpha = 1;
+      } else if (activeEdge && activeEdge.until > now) {
+        stroke = colorFor(activeEdge.colorKey);
+        lineWidth = 1.7;
+        alpha = 0.95;
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      if (dashed) ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = stroke;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = lineWidth;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function hasActiveAnimation(now: number): boolean {
+      if (prefersReducedMotion) return false;
+      if (voice.packets.length > 0) return true;
+      if (voice.callerTalkingUntil > now || voice.eveTalkingUntil > now)
+        return true;
+      let pulsing = false;
+      voice.activeNodes.forEach((entry) => {
+        if (entry.until > now) pulsing = true;
+      });
+      if (pulsing) return true;
+      voice.activeEdges.forEach((entry) => {
+        if (entry.until > now) pulsing = true;
+      });
+      return pulsing;
+    }
+
+    function drawFrame(now: number): void {
+      voice.wavePhase = now * 0.0025;
+      ctx.clearRect(0, 0, width, height);
+
+      const nodes = getNodes();
+      const isCompact = width < 520;
+      const monoFont = isCompact
+        ? '500 9.5px "IBM Plex Mono", ui-monospace, monospace'
+        : '500 11.5px "IBM Plex Mono", ui-monospace, monospace';
+      const subFont = isCompact
+        ? '400 8.5px "IBM Plex Mono", ui-monospace, monospace'
+        : '400 10px "IBM Plex Mono", ui-monospace, monospace';
+
+      voice.activeEdges.forEach((entry, key) => {
+        if (entry.until <= now) voice.activeEdges.delete(key);
+      });
+      voice.activeNodes.forEach((entry, key) => {
+        if (entry.until <= now) voice.activeNodes.delete(key);
+      });
+
+      if (voice.mode === "s2s") {
+        drawEdge(nodes.caller, nodes.twilio, false, voice.humanBridged ? "teal" : null, now);
+        drawEdge(nodes.twilio, nodes.bridge, false, null, now);
+        drawEdge(nodes.bridge, nodes.model, false, null, now);
+        drawEdge(nodes.bridge, nodes.crm, true, null, now);
+        drawEdge(nodes.twilio, nodes.staff, true, voice.humanBridged ? "teal" : null, now);
+      } else {
+        drawEdge(nodes.caller, nodes.twilio, false, voice.humanBridged ? "ochre" : null, now);
+        drawEdge(nodes.twilio, nodes.stt, false, null, now);
+        drawEdge(nodes.stt, nodes.llm, false, null, now);
+        drawEdge(nodes.llm, nodes.tts, false, null, now);
+        drawEdge(nodes.llm, nodes.crm, true, null, now);
+        drawEdge(nodes.twilio, nodes.staff, true, voice.humanBridged ? "ochre" : null, now);
+      }
+
+      voice.packets = voice.packets.filter((p) => {
+        const t = (now - p.start) / p.duration;
+        if (t >= 1) return false;
+        const a = nodes[p.fromId];
+        const b = nodes[p.toId];
+        if (!a || !b) return false;
+
+        const progress = prefersReducedMotion
+          ? 0.52
+          : t < 0.5
+          ? 2 * t * t
+          : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+        const px = a.x + (b.x - a.x) * progress;
+        const py = a.y + (b.y - a.y) * progress;
+        const packetColor = colorFor(p.colorKey);
+
+        ctx.beginPath();
+        ctx.fillStyle = packetColor;
+        ctx.arc(px, py, isCompact ? 3.6 : 4.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (p.label) {
+          ctx.font = subFont;
+          ctx.fillStyle = packetColor;
+          const isVertical = Math.abs(b.y - a.y) > Math.abs(b.x - a.x);
+          if (isVertical) {
+            ctx.textAlign = "left";
+            const labelX = Math.min(width - 42, px + 9);
+            ctx.fillText(p.label, labelX, py + 3);
+          } else if (prefersReducedMotion || (t > 0.12 && t < 0.88)) {
+            drawClampedText(p.label, px, py + 15, 6);
+          }
+        }
+        return true;
+      });
+
+      Object.values(nodes).forEach((node) => {
+        const pulse = voice.activeNodes.get(node.id);
+        const isActive = Boolean(pulse && pulse.until > now);
+        const dotColor = isActive && pulse ? colorFor(pulse.colorKey) : palette.ink;
+
+        if (isActive && pulse) {
+          const span = Math.max(1, pulse.duration || 600);
+          const remaining = Math.max(0, Math.min(1, (pulse.until - now) / span));
+          const haloRadius = prefersReducedMotion ? 9.5 : 10 + (1 - remaining) * 4.5;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.strokeStyle = dotColor;
+          ctx.globalAlpha = prefersReducedMotion ? 0.55 : Math.max(0.15, remaining * 0.72);
+          ctx.lineWidth = 1.4;
+          ctx.arc(node.x, node.y, haloRadius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.beginPath();
+        ctx.fillStyle = palette.paper;
+        ctx.arc(node.x, node.y, isCompact ? 6.5 : 7.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.fillStyle = dotColor;
+        ctx.arc(
+          node.x,
+          node.y,
+          isActive ? (isCompact ? 4.2 : 4.8) : isCompact ? 3.4 : 3.8,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+
+        const isBottom = node.y > height * 0.55;
+        const primaryY = isBottom
+          ? node.y + (isCompact ? 19 : 21)
+          : node.y - (isCompact ? 23 : 26);
+        const subY = isBottom
+          ? node.y + (isCompact ? 31 : 35)
+          : node.y - (isCompact ? 11 : 13);
+
+        ctx.font = monoFont;
+        ctx.fillStyle = isActive ? dotColor : palette.ink;
+        drawClampedText(node.label, node.x, primaryY, 6);
+
+        ctx.font = subFont;
+        ctx.fillStyle = palette.muted;
+        drawClampedText(node.sub, node.x, subY, 6);
+      });
+
+      const waveOffsetY = isCompact ? 22 : 24;
+      drawWaveform(
+        nodes.caller.x,
+        nodes.caller.y + waveOffsetY,
+        voice.callerTalkingUntil > now,
+        "ink"
+      );
+      const endpointNode = voice.mode === "s2s" ? nodes.model : nodes.tts;
+      drawWaveform(
+        endpointNode.x,
+        endpointNode.y + waveOffsetY,
+        voice.eveTalkingUntil > now,
+        voice.mode === "s2s" ? "teal" : "accent"
+      );
+    }
+
+    function tick(now: number): void {
+      rafId = null;
+      drawFrame(now);
+      if (hasActiveAnimation(now)) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
+
+    function paintNow(): void {
+      drawFrame(performance.now());
+    }
+
+    function ensureVisualUpdate(): void {
+      if (prefersReducedMotion) {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        paintNow();
+        return;
+      }
+
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
+
+    modeButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.getAttribute("data-voice-mode") as VoiceMode | null;
+        if (!nextMode || nextMode === voice.mode) return;
+        userHasInteracted = true;
+        voice.mode = nextMode;
+        modeButtons.forEach((other) => {
+          const active = other === btn;
+          other.classList.toggle("is-active", active);
+          other.setAttribute("aria-pressed", String(active));
+        });
+        runSpeakScenario();
+      });
+    });
+
+    actionButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        userHasInteracted = true;
+        const action = btn.getAttribute("data-voice-action");
+        if (action === "speak") runSpeakScenario();
+        else if (action === "bargein") runBargeInScenario();
+        else if (action === "toolcall") runToolCallScenario();
+        else if (action === "transfer") runWarmTransferScenario();
+      });
+    });
+
+    window.addEventListener("kartik:themechange", (event) => {
+      const detail = (event as CustomEvent<{ palette?: EditorialPalette }>).detail;
+      palette = detail?.palette ?? readLivePalette();
+      paintNow();
+    });
+
+    if (reducedMotionQuery) {
+      const onMotionChange = (e: MediaQueryListEvent) => {
+        prefersReducedMotion = e.matches;
+        ensureVisualUpdate();
+      };
+      reducedMotionQuery.addEventListener("change", onMotionChange);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+
+    if (typeof window.ResizeObserver === "function" && canvas.parentElement) {
+      const ro = new window.ResizeObserver(() => {
+        resizeCanvas();
+      });
+      ro.observe(canvas.parentElement);
+    }
+
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        paintNow();
+      });
+    }
+
+    resizeCanvas();
+    setVoiceState("listening", "~380 ms");
+    pushLog(
+      "idle",
+      "ready — trigger any call event above to trace audio and control frames",
+      ""
+    );
+
+    if (!prefersReducedMotion) {
+      if (typeof window.IntersectionObserver === "function") {
+        const io = new window.IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting && !userHasInteracted) {
+                io.disconnect();
+                schedule(260, () => {
+                  if (!userHasInteracted) runSpeakScenario();
+                });
+              }
+            });
+          },
+          { threshold: 0.35 }
+        );
+        io.observe(canvas);
+      } else {
+        schedule(450, () => {
+          if (!userHasInteracted) runSpeakScenario();
+        });
+      }
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initVoiceDemo);
+  } else {
+    initVoiceDemo();
+  }
+</script>

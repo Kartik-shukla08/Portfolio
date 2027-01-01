@@ -1,0 +1,210 @@
+---
+// MindScribe — Live Client-Side Web Crypto Sandbox (AES-GCM-256)
+---
+
+<section class="interactive-stage" aria-labelledby="crypto-stage-label">
+  <div class="crypto-input-row">
+    <label for="journal-input" id="crypto-stage-label" class="mono-label">
+      Local journal entry — encrypted and verified in-memory on every keystroke
+    </label>
+    <input
+      id="journal-input"
+      class="editorial-input"
+      type="text"
+      autocomplete="off"
+      spellcheck="false"
+      value="Felt stretched thin after today’s release, need a quiet walk before bed."
+    />
+  </div>
+
+  <dl class="crypto-readout">
+    <div class="crypto-row">
+      <dt>
+        Session key
+        <button type="button" class="inline-action small-action" id="rotate-key-btn">
+          rotate
+        </button>
+      </dt>
+      <dd id="crypto-key" aria-live="polite">Generating AES-256-GCM key…</dd>
+    </div>
+    <div class="crypto-row">
+      <dt>96-bit random IV</dt>
+      <dd id="crypto-iv">—</dd>
+    </div>
+    <div class="crypto-row">
+      <dt>AES-GCM ciphertext</dt>
+      <dd><span id="crypto-cipher" class="cipher-wrap">—</span></dd>
+    </div>
+    <div class="crypto-row">
+      <dt>Decrypt round-trip</dt>
+      <dd><span id="crypto-verify" class="accent-teal">—</span></dd>
+    </div>
+    <div class="crypto-row">
+      <dt>Sent to server</dt>
+      <dd>
+        0 bytes <span class="muted">(verify in DevTools → Network)</span>
+      </dd>
+    </div>
+  </dl>
+
+  <p class="stage-caption">
+    Each edit mints a fresh 12-byte IV via <code>crypto.getRandomValues</code>, encrypts with <code>crypto.subtle.encrypt</code>, and immediately verifies the payload through <code>crypto.subtle.decrypt</code>.
+  </p>
+</section>
+
+<script>
+  function toHex(buffer: ArrayBuffer | Uint8Array): string {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  function toBase64(buffer: ArrayBuffer | Uint8Array): string {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(binary);
+  }
+
+  function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function formatByteCount(count: number): string {
+    return count === 1 ? "1 byte" : `${count} bytes`;
+  }
+
+  function initCryptoSandbox(): void {
+    const journalInput = document.getElementById("journal-input") as HTMLInputElement | null;
+    const keyOut = document.getElementById("crypto-key");
+    const ivOut = document.getElementById("crypto-iv");
+    const cipherOut = document.getElementById("crypto-cipher");
+    const verifyOut = document.getElementById("crypto-verify");
+    const rotateBtn = document.getElementById("rotate-key-btn") as HTMLButtonElement | null;
+
+    if (!journalInput || !keyOut || !ivOut || !cipherOut || !verifyOut) {
+      return;
+    }
+
+    const subtle = window.crypto?.subtle;
+    if (!subtle || typeof TextEncoder !== "function" || typeof TextDecoder !== "function") {
+      keyOut.textContent = "unavailable — Web Crypto requires HTTPS or localhost";
+      ivOut.textContent = "—";
+      cipherOut.textContent = "—";
+      verifyOut.className = "muted";
+      verifyOut.textContent = "skipped — secure context required";
+      if (rotateBtn) rotateBtn.disabled = true;
+      return;
+    }
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+
+    let activeKey: CryptoKey | null = null;
+    let keySeq = 0;
+    let encryptSeq = 0;
+
+    async function encryptAndVerify(): Promise<void> {
+      if (!activeKey || !journalInput || !ivOut || !cipherOut || !verifyOut || !subtle) {
+        return;
+      }
+      const runId = ++encryptSeq;
+      const plaintext = journalInput.value;
+
+      try {
+        const encoded = encoder.encode(plaintext);
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+
+        const ciphertextBuf = await subtle.encrypt(
+          { name: "AES-GCM", iv },
+          activeKey,
+          encoded
+        );
+
+        const decryptedBuf = await subtle.decrypt(
+          { name: "AES-GCM", iv },
+          activeKey,
+          ciphertextBuf
+        );
+
+        if (runId !== encryptSeq) return;
+
+        const decryptedBytes = new Uint8Array(decryptedBuf);
+        decoder.decode(decryptedBytes);
+        const matches = bytesEqual(decryptedBytes, encoded);
+
+        ivOut.textContent = toHex(iv);
+        cipherOut.textContent = toBase64(ciphertextBuf);
+
+        if (matches) {
+          verifyOut.className = "accent-teal";
+          verifyOut.textContent = `verified · matches plaintext (${formatByteCount(encoded.byteLength)})`;
+        } else {
+          verifyOut.className = "accent-ink";
+          verifyOut.textContent = "mismatch — decrypted bytes differ from plaintext";
+        }
+      } catch {
+        if (runId !== encryptSeq) return;
+        ivOut.textContent = "—";
+        cipherOut.textContent = "—";
+        verifyOut.className = "accent-ink";
+        verifyOut.textContent = "error — Web Crypto operation failed";
+      }
+    }
+
+    async function rotateSessionKey(): Promise<void> {
+      if (!keyOut || !verifyOut || !subtle) return;
+      const myKeySeq = ++keySeq;
+
+      try {
+        const nextKey = await subtle.generateKey(
+          { name: "AES-GCM", length: 256 },
+          true,
+          ["encrypt", "decrypt"]
+        );
+        const rawKey = await subtle.exportKey("raw", nextKey);
+        const digest = await subtle.digest("SHA-256", rawKey);
+
+        if (myKeySeq !== keySeq) return;
+
+        activeKey = nextKey;
+        const fp = toHex(digest).slice(0, 16);
+        keyOut.textContent = `aes-256-gcm · sha256:${fp}… (ephemeral)`;
+
+        await encryptAndVerify();
+      } catch {
+        if (myKeySeq !== keySeq) return;
+        keyOut.textContent = "unavailable — Web Crypto requires HTTPS or localhost";
+        verifyOut.className = "muted";
+        verifyOut.textContent = "skipped — key generation failed";
+      }
+    }
+
+    journalInput.addEventListener("input", () => {
+      void encryptAndVerify();
+    });
+
+    if (rotateBtn) {
+      rotateBtn.addEventListener("click", () => {
+        void rotateSessionKey();
+      });
+    }
+
+    void rotateSessionKey();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initCryptoSandbox);
+  } else {
+    initCryptoSandbox();
+  }
+</script>

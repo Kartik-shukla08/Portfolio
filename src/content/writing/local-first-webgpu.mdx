@@ -1,0 +1,108 @@
+---
+title: "Keeping private thoughts off someone else’s server"
+description: "How MindScribe pairs quantized 3B WebLLM/WebGPU inference, offline Whisper + Piper WASM voice, and AES-GCM-256 Web Crypto in IndexedDB—plus why local LLMs don’t belong on a portfolio homepage."
+year: 2026
+readTime: "4 min read"
+contextTag: "MindScribe"
+repoUrl: "https://github.com/ErDashrath/MindScribe"
+indexTag: "MindScribe · live Web Crypto"
+homeTeaser: "Live browser `AES-GCM-256` Web Crypto sandbox & honest trade-offs of local 3B WebLLM."
+teaser: "Why MindScribe runs quantized 3B+ models directly on WebGPU, encrypts journal entries in-browser with `AES-GCM-256` Web Crypto before touching IndexedDB, and the honest trade-offs of local-first AI."
+tldr: "**MindScribe** runs quantized 3B+ models directly on the user’s GPU via WebLLM and WebGPU, handles offline voice through Whisper (Transformers.js) and Piper\u00A0WASM, and encrypts every journal entry client-side with `AES-GCM-256` Web Crypto before writing to IndexedDB. It’s also a good reminder that local 3B weights have a real download tax—which is exactly why they belong in a private workspace and not bolted onto a casual portfolio homepage."
+order: 2
+previewImage: "../../assets/mindscribe-ui.jpg"
+prevSlug: "voice-ai-latency"
+nextSlug: "edge-audio-failover"
+signoffLead: "Written by"
+signoffIncludeGithub: true
+signoffText: "; if you’re building local-first AI or privacy-sensitive web apps, say hello at"
+---
+
+import WebCryptoDemo from "../../components/demos/WebCryptoDemo.astro";
+import FigurePlate from "../../components/FigurePlate.astro";
+import mindscribeUiImg from "../../assets/mindscribe-ui.jpg";
+
+People don’t open a mental-health journal to draft polished LinkedIn copy. They open it at midnight when they’re anxious, exhausted, or untangling something they wouldn’t even text a close friend. Almost every AI journaling app promises “encrypted in transit,” which sounds reassuring until you trace what happens one millisecond after TLS terminates.
+
+On a standard web stack, your raw paragraph lands in plaintext on someone else’s backend, passes through reverse-proxy telemetry, gets forwarded to a third-party inference API, maybe hits an abuse-monitoring queue, and settles into a hosted database that a dozen internal roles can query. You aren’t relying on math anymore; you’re relying on a privacy policy and whoever maintains the logging config.
+
+When I built MindScribe, I wanted a simpler invariant: **the server never sees plaintext because there is no inference server to send it to.** The model runs inside the browser tab, and anything persisted to disk gets encrypted first with the browser’s native Web Crypto engine.
+
+<hr class="chapter-rule" aria-hidden="true" />
+
+## What leaves the tab: zero bytes
+
+Before a journal entry touches IndexedDB, MindScribe encrypts it in-browser using `window.crypto.subtle` with `AES-GCM-256`. You can run the exact same primitive live below—no mock output, no polyfill, just your browser’s native cryptographic implementation. Type anything, rotate the key, and open DevTools&nbsp;→&nbsp;Network to watch zero requests fire.
+
+<WebCryptoDemo />
+
+Two small implementation details carry most of the security weight here. First, every single write generates a brand-new 96-bit initialization vector (IV). Reusing an IV with the same `AES-GCM` key is catastrophic—it leaks the XOR of two plaintexts and lets an attacker forge authentication tags. Storing the 12-byte IV alongside the ciphertext in IndexedDB is safe and cheap; reusing one is not.
+
+Second, “local-first” isn’t automatically private if you dump raw text into `localStorage` or persist the raw AES key right next to the encrypted entries. In MindScribe, the encryption key stays ephemeral in memory (derived on unlock rather than saved in plaintext storage), so closing the tab drops key material immediately.
+
+<hr class="chapter-rule" aria-hidden="true" />
+
+## Running the whole multimodal loop offline
+
+Encrypting storage only solves half the problem. If the user still has to ping a cloud LLM for a reflection—or stream their microphone to a cloud speech-to-text endpoint—the private text leaves the device anyway. MindScribe pulls every stage of the loop into the browser:
+
+- **Local 3B+ reasoning (WebLLM + WebGPU):** WebGPU gives browser tabs real compute shaders instead of fragile WebGL workarounds. MindScribe runs 4-bit quantized 3B+ parameter weights directly on the user’s GPU via WebLLM. The first load caches roughly `1.8 GB` of sharded weights in the browser Cache API; every session after that cold-starts from local disk with zero network traffic.
+- **Offline voice (Whisper + Piper&nbsp;WASM):** Talking into a journal at 1&nbsp;a.m. is lower friction than typing, so speech needs the same local guarantee. Audio stays inside the tab: Whisper runs through Transformers.js for local speech-to-text, and Piper compiled to WebAssembly synthesizes calm spoken responses without touching an external TTS API.
+- **Guided mood &amp; risk flows (LangGraph):** Small 3B models do great at tight, structured reflection and poorly when left in an unbounded chat loop. Wrapping generation in explicit LangGraph state flows separates capture, mood tagging, reflective prompts, and deterministic crisis-risk checks—so high-risk signals immediately surface verified help resources instead of asking a 3B model to improvise.
+- **Encrypted IndexedDB store:** Entries, mood logs, and transcripts pass through the `AES-GCM-256` layer above before hitting IndexedDB, keeping the entire history readable offline and unreadable at rest without the session key.
+
+<FigurePlate
+  src={mindscribeUiImg}
+  alt="MindScribe local-first sign-in screen reading A quiet space to return to your thoughts and Your thoughts stay private and on your device"
+  caption="MindScribe’s local sign-in screen—key material stays in the browser session so private journal entries remain encrypted on-device."
+  wide
+/>
+
+<hr class="chapter-rule" aria-hidden="true" />
+
+## Local 3B vs. Cloud API: the honest trade-offs
+
+Running models on the user’s hardware doesn’t make inference magically free—it shifts who pays the cost, and when. Before reaching for WebLLM, it helps to put the two architectures side by side without any hype.
+
+<table class="spec-table">
+  <thead>
+    <tr>
+      <th scope="col">Trade-off</th>
+      <th scope="col">Local browser 3B (WebLLM / WebGPU)</th>
+      <th scope="col">Cloud API</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>First-visit weight download</td>
+      <td><code>~1.8 GB</code> cached</td>
+      <td><code>0 KB</code></td>
+    </tr>
+    <tr>
+      <td>Private text sent off-device</td>
+      <td><code>0 bytes</code></td>
+      <td>Full prompt</td>
+    </tr>
+    <tr>
+      <td>Offline capability</td>
+      <td>Full</td>
+      <td>None</td>
+    </tr>
+    <tr>
+      <td>Hardware cost</td>
+      <td>User GPU / VRAM</td>
+      <td>Per-token API bill</td>
+    </tr>
+    <tr>
+      <td>Best fit</td>
+      <td>Private journals, offline tools, zero-retention apps</td>
+      <td>Casual visitors, older phones, deep reasoning</td>
+    </tr>
+  </tbody>
+</table>
+
+### Why I didn’t put a live WebLLM bot on my portfolio homepage
+
+It’s very tempting to bolt a “chat with my resume” WebLLM widget onto a personal site just to prove you can run a neural network in a browser tab. I deliberately didn’t. Someone opening my portfolio wants to skim my work in thirty seconds on hotel Wi-Fi or an older work laptop—not download `1.8 GB` of sharded weights, fill their browser cache, and spin up their fans just to ask a question that `12 KB` of static HTML already answers in a few milliseconds.
+
+Local 3B inference earns its weight when a user has explicitly chosen a private, repeat-use workspace like MindScribe, where a one-time download buys permanent confidentiality and offline use. On a casual homepage, it’s just an expensive parlor trick. That’s why this note gives you real Web Crypto encryption running live at zero download cost, and leaves the gigabyte weights in the app where they actually belong.

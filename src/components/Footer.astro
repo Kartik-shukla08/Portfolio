@@ -1,0 +1,17 @@
+---
+import { PROFILE } from "../data/profile";
+---
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <p>
+      {PROFILE.colophon}
+      <span id="perf-footnote" class="perf-note"></span>
+    </p>
+    <div class="ambient-bar" role="group" aria-label="Reading ambience">
+      <button type="button" data-theme-toggle aria-label="Switch color theme">paper / night</button>
+      <span class="ambient-sep" aria-hidden="true">·</span>
+      <button type="button" data-lofi-toggle aria-pressed="false">lofi: off</button>
+    </div>
+  </div>
+</footer>

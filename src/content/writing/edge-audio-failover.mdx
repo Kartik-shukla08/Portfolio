@@ -1,0 +1,100 @@
+---
+title: "Surviving rate limits with rotating edge audio nodes"
+description: "How FocusFlow streams uninterrupted audio through Vercel Edge Proxies backed by rotating Invidious nodes, isolating Zustand playback state from 429 rate limits and CORS failures."
+year: 2025
+readTime: "4 min read"
+contextTag: "FocusFlow"
+repoUrl: "https://github.com/Kartik-shukla08/focusflow"
+indexTag: "FocusFlow · failover simulator"
+homeTeaser: "Interactive Vercel Edge proxy node-failover simulator from FocusFlow."
+teaser: "How FocusFlow hides `429` rate limits, CORS walls, and flaky public Invidious instances behind a rotating Vercel Edge Proxy so Zustand playback state never stutters."
+tldr: "FocusFlow streams background audio through Vercel Edge Proxies backed by rotating Invidious instances instead of talking to media hosts directly from the browser. When an upstream node hits a `429` rate limit or stalls behind CORS, the edge proxy automatically fails over to a healthy node while Zustand keeps playback state uninterrupted."
+order: 3
+previewImage: "../../assets/focusflow-ui.jpg"
+prevSlug: "local-first-webgpu"
+nextSlug: "idempotent-webhooks"
+signoffLead: "I’m"
+signoffText: ", a product engineer in Mumbai working on voice AI, local-first browser tools, and resilient web systems. Questions, edge-case war stories, or feedback? Reach me at"
+---
+
+import EdgeFailoverDemo from "../../components/demos/EdgeFailoverDemo.astro";
+import FigurePlate from "../../components/FigurePlate.astro";
+import focusflowUiImg from "../../assets/focusflow-ui.jpg";
+
+When you build a quiet browser focus player, fetching audio directly from the client feels like the obvious move. Point an `<audio>` tag at a stream URL, wire up a play button, ship it before dinner.
+
+That works for about twenty minutes—right up until real traffic touches it. YouTube Data API quotas drain faster than you expect, signed stream URLs are IP-bound and expire mid-session, and browsers reject half the redirects behind `Access-Control-Allow-Origin` walls. Swapping in a single public Invidious instance buys you a day, not a product: community-hosted nodes hit `429 Too Many Requests` during peak hours, drop out with `502` errors, or quietly take three seconds to send the first byte.
+
+The ugliest part isn’t that an upstream node fails. It’s what happens when your frontend owns both the UI and the upstream plumbing. Every dropped connection leaks straight into the player: the scrubber resets to zero, the play icon flickers, or a loading spinner spins forever while the user wonders if their Wi-Fi died.
+
+## Split playback intent from audio transport
+
+FocusFlow got noticeably calmer once I drew a hard line between *what the user wants to hear* and *which server currently has the bytes*.
+
+In the browser, **Zustand** holds a stubborn little state machine: current track ID, desired status (`playing` or `paused`), volume, and timeline offset. It never stores an Invidious hostname and never retries URLs on its own. Meanwhile, the browser’s native audio element maintains a rolling decoded buffer—usually around twelve seconds of headroom ahead of the playhead.
+
+Everything messy moves behind a thin **Vercel Edge Proxy**. The client asks one stable endpoint for byte ranges (`/api/stream/:id` with standard `Range` headers). At the edge, the proxy maintains a rotating pool of upstream nodes, strips hostile CORS headers, enforces short first-byte timeouts, and swaps out unhealthy nodes before the browser’s audio buffer ever runs dry.
+
+Try breaking the upstream pool below. Trigger a `429` or knock out a node mid-stream and watch the buffer cushion absorb the ~180&nbsp;ms handoff while Zustand stays steady—then kill every node at once to see how the player degrades honestly instead of spinning forever.
+
+<EdgeFailoverDemo />
+
+## Why the buffer makes ~180&nbsp;ms invisible
+
+Audio streaming has a huge advantage over live phone calls: you don’t need sub-400&nbsp;ms conversational turnaround. Once the first couple of seconds land in the browser’s media buffer, the audio element is already playing out of local memory while the network quietly fetches future `Range: bytes=…` slices ahead of the cursor.
+
+When the edge proxy catches a `429` or a stalled socket on `inv.eu-1`, it doesn’t forward the error downstream. It marks that node in cooldown, picks the next healthy instance in rotation (`inv.us-2`), re-issues the same byte-range request, and streams the bytes back on the open response. From the browser’s point of view, one chunk simply arrived 180&nbsp;ms later than usual—barely a blink inside a twelve-second buffer.
+
+That only holds if the proxy stays disciplined about failure modes. Hanging indefinitely on a dying upstream server is worse than failing fast, because a hung socket eats through the entire buffer before failover even starts.
+
+<table class="spec-table">
+  <thead>
+    <tr>
+      <th scope="col">Failure mode</th>
+      <th scope="col">Edge proxy action</th>
+      <th scope="col">Zustand &amp; audio impact</th>
+      <th scope="col" class="num">Handoff</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>429 Too Many Requests</code></td>
+      <td>Place node in cooldown window, rotate immediately to next healthy node</td>
+      <td>None; buffer absorbs switch, play state untouched</td>
+      <td class="num">~160 ms</td>
+    </tr>
+    <tr>
+      <td><code>CORS / 502 Bad Gateway</code></td>
+      <td>Mark node offline, re-issue byte range against standby node with clean CORS headers</td>
+      <td>None; minor ~0.5&nbsp;s buffer dip, zero audible glitch</td>
+      <td class="num">~180 ms</td>
+    </tr>
+    <tr>
+      <td><code>Slow TTFB &gt; 1.5s</code></td>
+      <td>Abort hung upstream fetch via <code>AbortController</code>, hedge to next healthy node</td>
+      <td>Buffer dips briefly then refills; avoids stall</td>
+      <td class="num">1.5 s cap</td>
+    </tr>
+    <tr>
+      <td><code>All nodes exhausted</code></td>
+      <td>Return structured <code>503</code> with <code>Retry-After</code>; run exponential backoff probes</td>
+      <td>Buffer drains cleanly, UI pauses honestly with retry status</td>
+      <td class="num">backoff</td>
+    </tr>
+  </tbody>
+</table>
+
+## Honest degradation beats fake optimism
+
+Early on, I made the mistake of letting the client blindly retry every failed chunk in a tight loop. When all upstream instances were genuinely unreachable, the app looked like it was loading forever while hammering the edge route fifty times a minute.
+
+The fix was boring and much kinder to the listener: if the proxy exhausts every healthy node in the pool, it stops pretending and replies with a clean `503`. The browser finishes playing whatever seconds remain in its local buffer, Zustand transitions explicitly to a paused backoff state, and a quiet status line explains that upstream audio nodes are temporarily unavailable instead of spinning endlessly.
+
+<FigurePlate
+  src={focusflowUiImg}
+  alt="FocusFlow minimalist focus timer and ambient audio player interface with starry night window"
+  caption="FocusFlow keeps the surface intentionally calm—a session timer and minimalist playback controls—while the Vercel Edge Proxy absorbs upstream rate limits behind the scenes."
+  wide
+/>
+
+Most resilience work ends up looking like this. You don’t make flaky external hosts magically reliable; you put a small, impatient router in front of them, lean on the buffer you already have, and tell the user the truth the one time nothing is left standing.

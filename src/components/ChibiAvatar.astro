@@ -1,0 +1,80 @@
+---
+---
+
+<aside class="home-hero-media chibi-aside" aria-label="Illustrated portrait, local time, and mini games">
+  <button
+    type="button"
+    id="chibi-trigger"
+    class="chibi-trigger"
+    aria-label="Pixel-art Kartik coding on a laptop. Click to cycle pose."
+    title="Click to cycle pose"
+  >
+    <canvas
+      id="chibi-canvas"
+      class="chibi-canvas"
+      width="160"
+      height="160"
+      aria-hidden="true"
+    ></canvas>
+  </button>
+
+  <div class="chibi-meta">
+    <p class="chibi-loc">
+      <span class="chibi-city">Mumbai</span>
+      <span id="mumbai-clock">IST</span>
+    </p>
+
+    <div class="chibi-games" role="group" aria-label="Mini games">
+      <button
+        type="button"
+        class="chibi-game-btn"
+        data-arcade-game="jump"
+        data-arcade-label="play · chibi jump"
+        data-arcade-align="left"
+        aria-label="Play Chibi Jump"
+      >
+        <svg viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 14.5h13" />
+          <rect x="7.5" y="10.5" width="3.5" height="4" />
+          <path d="M3.5 11.5C5 6 11 5.5 14 9" />
+          <polyline points="12.2 6.8 14.2 9.1 11.3 9.7" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        class="chibi-game-btn"
+        data-arcade-game="latency"
+        data-arcade-label="play · beat eve"
+        data-arcade-align="center"
+        aria-label="Play Beat Eve 380 ms reaction test"
+      >
+        <svg viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="10.2 2.2 4.2 10 8.8 10 7.8 15.8 13.8 8 9.2 8 10.2 2.2" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        class="chibi-game-btn"
+        data-arcade-game="breaker"
+        data-arcade-label="play · pill breaker"
+        data-arcade-align="right"
+        aria-label="Play 1-Bit Pill Breaker"
+      >
+        <svg viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="3" width="5.5" height="2.6" rx="1.3" />
+          <rect x="10" y="3" width="5.5" height="2.6" rx="1.3" />
+          <circle cx="11.5" cy="9.2" r="1.3" fill="currentColor" stroke="none" />
+          <path d="M5 14.5h8" stroke-width="1.9" />
+        </svg>
+      </button>
+
+      <span id="chibi-game-hint" class="chibi-game-hint" aria-hidden="true"></span>
+    </div>
+  </div>
+</aside>
+
+<script>
+  import "../scripts/chibi-avatar";
+</script>

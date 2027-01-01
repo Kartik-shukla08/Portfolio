@@ -1,0 +1,137 @@
+---
+import { PROFILE } from "../data/profile";
+---
+
+<section id="contact" class="band contact-band" aria-labelledby="contact-heading">
+  <div class="band-aside contact-aside">
+    <h2 id="contact-heading" class="section-label">Contact</h2>
+
+    <div class="contact-chibi-wrap">
+      <div class="contact-chibi-plate">
+        <canvas
+          id="contact-chibi-canvas"
+          class="contact-chibi-canvas"
+          width="160"
+          height="160"
+          role="img"
+          aria-label="Pixel-art Kartik on a call with a message bubble, ready to hear from you"
+        ></canvas>
+      </div>
+      <p id="contact-chibi-caption" class="contact-chibi-caption">
+        drop a note anytime
+      </p>
+    </div>
+  </div>
+
+  <div class="band-body contact-body">
+    <p class="closing-cta">
+      Want to talk voice AI, low-latency systems, or working together? Drop a
+      note below, or copy{" "}<span class="nowrap-punct"><button
+        type="button"
+        class="inline-action"
+        data-copy-email={PROFILE.email}
+        title="Click to copy email address"
+      >{PROFILE.email}</button>.</span>
+    </p>
+
+    <form
+      id="contact-form"
+      class="contact-form"
+      action="/api/contact"
+      method="post"
+      novalidate
+    >
+      <!-- Anti-spam honeypot: hidden from humans, traps automated bots -->
+      <div class="contact-hp" aria-hidden="true">
+        <label for="contact-website">Website</label>
+        <input
+          id="contact-website"
+          name="website"
+          type="text"
+          tabindex="-1"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="contact-row-split">
+        <div class="contact-field">
+          <label class="contact-label" for="contact-name">Name</label>
+          <input
+            id="contact-name"
+            name="name"
+            type="text"
+            class="contact-input"
+            placeholder="Your name"
+            autocomplete="name"
+            maxlength="80"
+            required
+          />
+          <p class="contact-field-err" id="err-contact-name" role="alert"></p>
+        </div>
+
+        <div class="contact-field">
+          <label class="contact-label" for="contact-email">Email</label>
+          <input
+            id="contact-email"
+            name="email"
+            type="email"
+            class="contact-input"
+            placeholder="you@company.com"
+            autocomplete="email"
+            inputmode="email"
+            maxlength="120"
+            required
+          />
+          <p class="contact-field-err" id="err-contact-email" role="alert"></p>
+        </div>
+      </div>
+
+      <div class="contact-field">
+        <label class="contact-label" for="contact-message">Message</label>
+        <textarea
+          id="contact-message"
+          name="message"
+          rows="3"
+          class="contact-input contact-textarea"
+          placeholder="What are you building, or what would you like to chat about?"
+          maxlength="2000"
+          required
+        ></textarea>
+        <p class="contact-field-err" id="err-contact-message" role="alert"></p>
+      </div>
+
+      <div class="contact-actions">
+        <button type="submit" id="contact-submit" class="contact-submit">
+          <span class="contact-submit-label">Send message</span>&nbsp;<span aria-hidden="true">→</span>
+        </button>
+
+        <button
+          type="button"
+          id="contact-reset"
+          class="contact-reset"
+          hidden
+        >
+          Send another
+        </button>
+
+        <p
+          id="contact-status"
+          class="contact-status"
+          role="status"
+          aria-live="polite"
+        ></p>
+      </div>
+    </form>
+
+    <p class="contact-elsewhere">
+      <span class="contact-elsewhere-label">Elsewhere</span>
+      <a href={PROFILE.githubUrl} target="_blank" rel="noopener noreferrer">GitHub&nbsp;<span aria-hidden="true">↗</span></a>
+      <a href={PROFILE.linkedinUrl} target="_blank" rel="noopener noreferrer">LinkedIn&nbsp;<span aria-hidden="true">↗</span></a>
+      <a href={PROFILE.resumeUrl} target="_blank" rel="noopener noreferrer">Resume (PDF)&nbsp;<span aria-hidden="true">↗</span></a>
+    </p>
+  </div>
+</section>
+
+<script>
+  import "../scripts/contact-form";
+</script>

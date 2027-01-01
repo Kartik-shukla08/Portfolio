@@ -1,0 +1,39 @@
+---
+import { Image } from "astro:assets";
+import type { ImageMetadata } from "astro";
+
+export interface GalleryItem {
+  src: ImageMetadata;
+  alt: string;
+  caption?: string;
+}
+
+interface Props {
+  items: GalleryItem[];
+  caption?: string;
+  wide?: boolean;
+}
+
+const { items, caption, wide = true } = Astro.props;
+---
+
+<div class:list={["media-gallery", { wide }]}>
+  <div class="media-gallery-grid">
+    {
+      items.map((item) => (
+        <figure class="media-gallery-item">
+          <Image
+            src={item.src}
+            alt={item.alt}
+            class="media-shot"
+            loading="lazy"
+          />
+          {item.caption && (
+            <figcaption class="media-caption">{item.caption}</figcaption>
+          )}
+        </figure>
+      ))
+    }
+  </div>
+  {caption && <p class="media-caption">{caption}</p>}
+</div>

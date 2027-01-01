@@ -1,0 +1,252 @@
+---
+import { Image } from "astro:assets";
+import { FEATURED_WORK } from "../data/profile";
+import { renderInlineMarkup } from "../utils/inlineFormat";
+
+const firstProject = FEATURED_WORK[0];
+---
+
+<div id="work-showcase" class="work-showcase" data-active="idle">
+  <!-- LEFT COLUMN (desktop) / FIXED-HEIGHT VERTICAL GLIDING ROWS (mobile <= 820px) -->
+  <ol class="work-nav" aria-label="Featured projects">
+    {
+      FEATURED_WORK.map((project) => (
+        <li class="work-nav-item" data-work-item={project.index}>
+          <button
+            type="button"
+            class="work-nav-btn"
+            data-work-index={project.index}
+            data-work-num={project.num}
+            data-work-title={project.title}
+            data-work-desc={project.mobileSummary}
+            data-work-href={project.href}
+            data-work-cta={`${project.idleCta} →`}
+            data-work-repo={project.repoUrl ?? ""}
+            data-work-private={project.confidential ? "true" : "false"}
+            aria-expanded="false"
+          >
+            <span class="work-nav-head">
+              <span class="work-num">{project.num}</span>
+              <span class="work-nav-title">{project.title}</span>
+              <span class="work-nav-year">{project.year}</span>
+            </span>
+            <span class="work-nav-mobile-desc">{project.mobileSummary}</span>
+            <span class="work-nav-tag">{project.tag}</span>
+          </button>
+        </li>
+      ))
+    }
+  </ol>
+
+  <!-- PHONE ONLY (<= 820px): Single shared gliding preview plate (0px / 64px / 128px) -->
+  <div id="work-mobile-glide" class="work-mobile-glide" aria-hidden="true">
+    <div class="work-mobile-frame">
+      {
+        FEATURED_WORK.map((project) => (
+          <figure class="work-slide" data-mobile-slide={project.index}>
+            <a
+              href={project.href}
+              tabindex="-1"
+              aria-label={project.stageAriaLabel}
+            >
+              <Image
+                src={project.image}
+                alt={project.mobileImageAlt}
+                loading="eager"
+              />
+            </a>
+          </figure>
+        ))
+      }
+    </div>
+
+    <div class="work-mobile-head">
+      <span class="work-mobile-title-wrap">
+        <span id="m-stage-num" class="work-stage-num">{firstProject.num}</span>
+        <strong id="m-stage-title">{firstProject.title}</strong>
+      </span>
+      <button
+        type="button"
+        id="m-stage-close"
+        class="work-mobile-close"
+        tabindex="-1"
+      >
+        close
+      </button>
+    </div>
+
+    <p id="m-stage-desc" class="work-mobile-desc">
+      {firstProject.mobileSummary}
+    </p>
+
+    <div class="work-mobile-foot">
+      <div class="work-idle-links">
+        <a
+          id="m-stage-link"
+          class="inline-arrow"
+          href={firstProject.href}
+          tabindex="-1"
+        >
+          {firstProject.idleCta} →
+        </a>
+        <a
+          id="m-stage-repo"
+          class="inline-arrow muted-link"
+          href={firstProject.repoUrl ?? "#"}
+          target="_blank"
+          rel="noopener noreferrer"
+          tabindex="-1"
+          hidden={!firstProject.repoUrl}
+        >
+          Source&nbsp;<span aria-hidden="true">↗</span>
+        </a>
+        <span
+          id="m-stage-private"
+          class="work-private-note"
+          hidden={!firstProject.confidential || Boolean(firstProject.repoUrl)}
+        >
+          private · client
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT COLUMN (desktop > 820px): Confined stage — pure text at rest; gliding Top / Mid / Bottom image on hover -->
+  <div class="work-panel" id="work-panel">
+    <!-- IDLE VIEW: Rich editorial descriptions aligned row-for-row with the 3 left titles -->
+    <div class="work-idle-layer" aria-hidden="false">
+      {
+        FEATURED_WORK.map((project) => (
+          <div class="work-idle-row">
+            <p set:html={renderInlineMarkup(project.idleSummary)} />
+            <div class="work-idle-links">
+              <a class="inline-arrow" href={project.href}>
+                {project.idleCta}&nbsp;<span aria-hidden="true">→</span>
+              </a>
+              {project.repoUrl ? (
+                <a
+                  class="inline-arrow muted-link"
+                  href={project.repoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Source&nbsp;<span aria-hidden="true">↗</span>
+                </a>
+              ) : (
+                project.confidential && (
+                  <span class="work-private-note">private · client</span>
+                )
+              )}
+            </div>
+          </div>
+        ))
+      }
+    </div>
+
+    <!-- ACTIVE TEXT OVERLAYS (crossfade into the open space around the gliding image) -->
+    {
+      FEATURED_WORK.map((project) =>
+        project.detailPosition === "split" ? (
+          <div
+            class="work-detail-layer work-detail--split"
+            data-work-detail={project.index}
+            aria-hidden="true"
+          >
+            <div class="work-detail-top">
+              <p
+                class="work-detail-copy"
+                set:html={renderInlineMarkup(project.detailCopy)}
+              />
+            </div>
+            <div class="work-detail-bottom">
+              {project.detailCopySecondary && (
+                <p
+                  class="work-detail-copy-sm"
+                  set:html={renderInlineMarkup(project.detailCopySecondary)}
+                />
+              )}
+              <div class="work-detail-foot">
+                <span class="work-detail-stack">{project.detailStack}</span>
+                <div class="work-detail-links">
+                  {project.repoUrl && (
+                    <a
+                      class="inline-arrow muted-link"
+                      href={project.repoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      tabindex="-1"
+                    >
+                      Source&nbsp;<span aria-hidden="true">↗</span>
+                    </a>
+                  )}
+                  <a class="inline-arrow" href={project.href} tabindex="-1">
+                    {project.detailCta}
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            class={`work-detail-layer work-detail--${project.detailPosition}`}
+            data-work-detail={project.index}
+            aria-hidden="true"
+          >
+            <p
+              class="work-detail-copy"
+              set:html={renderInlineMarkup(project.detailCopy)}
+            />
+            <div class="work-detail-foot">
+              <span class="work-detail-stack">{project.detailStack}</span>
+              <div class="work-detail-links">
+                {project.repoUrl ? (
+                  <a
+                    class="inline-arrow muted-link"
+                    href={project.repoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    tabindex="-1"
+                  >
+                    Source&nbsp;<span aria-hidden="true">↗</span>
+                  </a>
+                ) : (
+                  project.confidential && (
+                    <span class="work-private-note">private · client</span>
+                  )
+                )}
+                <a class="inline-arrow" href={project.href} tabindex="-1">
+                  {project.detailCta}
+                </a>
+              </div>
+            </div>
+          </div>
+        )
+      )
+    }
+
+    <!-- SINGLE SHARED GLIDING IMAGE FRAME (slides smoothly: 0px -> 98px -> 196px) -->
+    <div id="work-stage-frame" class="work-stage-frame" aria-hidden="true">
+      {
+        FEATURED_WORK.map((project) => (
+          <figure class="work-slide" data-work-slide={project.index}>
+            <a
+              href={project.href}
+              tabindex="-1"
+              aria-label={project.stageAriaLabel}
+            >
+              <Image
+                src={project.image}
+                alt={project.stageImageAlt}
+                loading="eager"
+              />
+            </a>
+          </figure>
+        ))
+      }
+    </div>
+  </div>
+</div>
+
+<script>
+  import "../scripts/home-preview";
+</script>

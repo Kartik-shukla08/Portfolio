@@ -1,0 +1,96 @@
+---
+title: "Networks lie, so payment handlers can’t"
+description: "Why at-least-once Razorpay webhook delivery breaks naive Django views, and how HMAC verification plus an atomic event_id ledger keeps payment writes safe."
+year: 2025
+readTime: "3 min read"
+contextTag: "Robokwik"
+indexTag: "Robokwik · webhook ledger"
+homeTeaser: "Live Razorpay duplicate-webhook and 504-retry idempotency trace from Robokwik."
+teaser: "Surviving duplicate Razorpay deliveries, out-of-order events, and `504` timeout retries in Django with strict signature verification and idempotency keys."
+tldr: "During my backend internship at Robokwik—building 10+ Django REST APIs across AWS EC2 and S3 and trimming payment workflow response times by 20%—wiring up Razorpay taught the fastest lesson in backend reliability: assume every webhook will arrive twice, out of order, or right after a 504 timeout. Pairing upfront HMAC signature verification with a unique `event_id` constraint inside one atomic database transaction turns every replay or retry into a boring `200\u00A0OK` no-op."
+order: 4
+prevSlug: "edge-audio-failover"
+nextLabel: "All writing & interactive notes"
+signoffLead: "Written by"
+signoffText: ", a Product Engineer (AI & Full-Stack) in Mumbai. Building resilient backends or debugging stubborn payment webhooks? Say hi at"
+---
+
+import WebhookLedgerDemo from "../../components/demos/WebhookLedgerDemo.astro";
+
+The first payment webhook almost every backend engineer writes looks clean and sensible on localhost. Razorpay posts a `payment.captured` JSON payload to your Django view, you look up the order, credit the customer’s ledger, and return `200 OK`. You test it twice over a tunnel, watch the row flip to paid, and feel ready to merge.
+
+Then the real internet shows up. Payment gateways promise **at-least-once delivery**, never exactly-once. If an upstream proxy resets the socket right after your database commits, or a worker stalls past Razorpay’s response window and throws a `504`, Razorpay has no idea your write succeeded. From its side of the wire, the delivery failed—so it patiently retries the exact same payload with the exact same `X-Razorpay-Event-Id`.
+
+A naive view runs the ledger update a second time and double-credits the order. Even a guard like `if order.paid: return` loses the race when two deliveries hit separate Gunicorn workers in the same millisecond. And before you even touch the database, remember that a webhook URL sits on the public internet: anyone can `POST` forged JSON to it, so validating `X-Razorpay-Signature` against the raw request bytes in constant time has to be the very first gate.
+
+<WebhookLedgerDemo />
+
+<hr class="chapter-rule" aria-hidden="true" />
+
+## Let the database own the lock
+
+You don’t need a distributed lock server to make this airtight. Your relational database already knows how to serialize conflicting writes: give a small `processed_events` table a `UNIQUE` index on `event_id`, then insert the event record and the ledger entry inside the same `transaction.atomic()` block.
+
+```python
+def razorpay_webhook(request):
+    sig = request.headers.get("X-Razorpay-Signature", "")
+    if not verify_hmac(request.body, sig):
+        return HttpResponse(status=401)
+
+    payload = json.loads(request.body)
+    event_id = request.headers["X-Razorpay-Event-Id"]
+    try:
+        with transaction.atomic():
+            ProcessedEvent.objects.create(event_id=event_id)
+            credit_order_ledger(payload)
+    except IntegrityError:
+        return HttpResponse(status=200)  # already processed
+    return HttpResponse(status=200)
+```
+
+Two details in those twelve lines do almost all the heavy lifting. First, both writes share one transaction: if `credit_order_ledger` crashes halfway through, the `ProcessedEvent` row rolls back with it, so Razorpay’s next retry is still allowed to settle the payment. Second, catching `IntegrityError` returns `200 OK` rather than `409` or `500`—returning an error code only convinces the gateway to keep hammering your endpoint on exponential backoff for hours.
+
+<table class="spec-table">
+  <thead>
+    <tr>
+      <th scope="col">Incoming case</th>
+      <th scope="col">HTTP status</th>
+      <th scope="col">DB writes</th>
+      <th scope="col">Ledger state</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Valid new event</td>
+      <td><code>200 OK</code></td>
+      <td>2 (event + ledger)</td>
+      <td>Credited once (₹2,499)</td>
+    </tr>
+    <tr>
+      <td>Duplicate <code>event_id</code></td>
+      <td><code>200 OK</code></td>
+      <td>0 (unique key hit)</td>
+      <td>Unchanged</td>
+    </tr>
+    <tr>
+      <td>Timeout after DB commit</td>
+      <td><code>504</code> → <code>200 OK</code></td>
+      <td>2 on try 1, 0 on retry</td>
+      <td>Credited once (₹2,499)</td>
+    </tr>
+    <tr>
+      <td>Bad HMAC signature</td>
+      <td><code>401 Unauthorized</code></td>
+      <td>0 (rejected before DB)</td>
+      <td>Unchanged</td>
+    </tr>
+  </tbody>
+</table>
+
+<hr class="chapter-rule" aria-hidden="true" />
+
+## Speed is part of reliability
+
+Once the handler stops double-charging on retries, the next question is why those `504` timeouts happen in the first place. At Robokwik, across the 10+ Django REST APIs backing our payment workflows, profiling the ORM turned up the usual slow-motion pileups: N+1 queries across related order and payout tables, missing indexes on status filters, and extra serializer work sitting directly on the request path. Cleaning up those queries cut payment workflow API response times by **20%**—giving webhooks plenty of headroom to finish well inside gateway timeouts.
+
+Everything that didn’t belong on the hot payment path moved out of the request cycle altogether. Our SQL compliance reporting pipelines ran on scheduled jobs, and raw transaction logs were archived off the **AWS EC2** application instances into **AWS S3** for audit trails. Keep the webhook endpoint boring, fast, and strictly idempotent, and networks can lie all afternoon without corrupting a single rupee.
