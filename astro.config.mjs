@@ -5,8 +5,7 @@ import sitemap from "@astrojs/sitemap";
 import vercel from "@astrojs/vercel";
 
 export default defineConfig({
-  // Update this single line (and public/robots.txt) when you attach a custom domain
-  site: "https://kartik-shukla08.vercel.app",
+  site: "https://kartikshukla.in",
   adapter: vercel(),
   integrations: [
     mdx(),

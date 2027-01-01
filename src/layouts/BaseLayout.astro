@@ -22,7 +22,7 @@ const {
   articleYear,
 } = Astro.props;
 
-const siteBase = Astro.site ?? new URL("https://kartik-shukla08.vercel.app");
+const siteBase = Astro.site ?? new URL("https://kartikshukla.in");
 const siteOrigin = siteBase.origin;
 const canonicalUrl = new URL(Astro.url.pathname, siteBase).toString();
 const ogImageUrl = new URL("/og-image.png", siteBase).toString();

@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://kartik-shukla08.vercel.app/sitemap-index.xml
+Sitemap: https://kartikshukla.in/sitemap-index.xml
