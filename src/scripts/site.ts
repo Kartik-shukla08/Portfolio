@@ -793,7 +793,7 @@ export function bootKartikSite(): void {
         const rawMs = nav.domInteractive - nav.responseStart;
         if (Number.isFinite(rawMs) && rawMs > 0 && rawMs < 15000) {
           const parseMs = Math.max(1, Math.round(rawMs));
-          footnote.textContent = ` Parsed in ${parseMs} ms.`;
+          footnote.textContent = ` · Parsed in ${parseMs} ms`;
         }
       } catch {
         // Navigation Timing API unavailable

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://kartik-shukla08.vercel.app/sitemap-index.xml

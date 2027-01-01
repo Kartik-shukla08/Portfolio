@@ -8,13 +8,108 @@ interface Props {
   title: string;
   description?: string;
   isHome?: boolean;
+  ogType?: "website" | "article";
+  articleHeadline?: string;
+  articleYear?: number;
 }
 
 const {
   title,
   description = PROFILE.siteDescription,
   isHome = false,
+  ogType = "website",
+  articleHeadline,
+  articleYear,
 } = Astro.props;
+
+const siteBase = Astro.site ?? new URL("https://kartik-shukla08.vercel.app");
+const siteOrigin = siteBase.origin;
+const canonicalUrl = new URL(Astro.url.pathname, siteBase).toString();
+const ogImageUrl = new URL("/og-image.png", siteBase).toString();
+
+const personNode = {
+  "@type": "Person",
+  "@id": `${siteOrigin}/#person`,
+  name: PROFILE.name,
+  url: siteOrigin,
+  image: ogImageUrl,
+  email: `mailto:${PROFILE.email}`,
+  jobTitle: "Product Engineer (AI & Full-Stack)",
+  description: PROFILE.siteDescription,
+  worksFor: {
+    "@type": "Organization",
+    name: "Markee Media",
+  },
+  alumniOf: {
+    "@type": "CollegeOrUniversity",
+    name: "TERNA Engineering College, Mumbai University",
+  },
+  address: {
+    "@type": "PostalAddress",
+    addressLocality: "Mumbai",
+    addressRegion: "Maharashtra",
+    addressCountry: "IN",
+  },
+  knowsAbout: [
+    "Voice AI",
+    "Speech-to-Speech AI",
+    "Full-Stack Engineering",
+    "TypeScript",
+    "Python",
+    "React",
+    "Next.js",
+    "FastAPI",
+    "Django",
+    "WebRTC",
+    "WebSockets",
+    "Twilio Media Streams",
+    "WebGPU",
+    "WebLLM",
+    "LLM Telemetry",
+  ],
+  sameAs: [PROFILE.githubUrl, PROFILE.linkedinUrl],
+};
+
+const jsonLd =
+  ogType === "article"
+    ? {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        headline: articleHeadline ?? title,
+        description,
+        url: canonicalUrl,
+        mainEntityOfPage: {
+          "@type": "WebPage",
+          "@id": canonicalUrl,
+        },
+        image: ogImageUrl,
+        ...(articleYear ? { datePublished: `${articleYear}-01-01` } : {}),
+        inLanguage: "en",
+        author: personNode,
+        publisher: {
+          "@type": "Person",
+          "@id": `${siteOrigin}/#person`,
+          name: PROFILE.name,
+          url: siteOrigin,
+        },
+      }
+    : {
+        "@context": "https://schema.org",
+        "@graph": [
+          personNode,
+          {
+            "@type": "WebSite",
+            "@id": `${siteOrigin}/#website`,
+            url: siteOrigin,
+            name: PROFILE.name,
+            description: PROFILE.siteDescription,
+            inLanguage: "en",
+            publisher: {
+              "@id": `${siteOrigin}/#person`,
+            },
+          },
+        ],
+      };
 ---
 
 <!DOCTYPE html>
@@ -24,6 +119,39 @@ const {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <meta name="author" content={PROFILE.name} />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content={PROFILE.name} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Kartik Shukla · AI & Full-Stack Product Engineer portfolio card"
+    />
+    <meta property="og:locale" content="en_IN" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+
+    <!-- Structured Data (Person / WebSite / BlogPosting) -->
+    <script
+      type="application/ld+json"
+      is:inline
+      set:html={JSON.stringify(jsonLd)}
+    />
+
     <meta name="theme-color" content="#faf8f4" />
     <script is:inline>
       (function () {

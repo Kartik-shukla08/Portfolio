@@ -71,7 +71,7 @@ export const PROFILE = {
   name: "Kartik Shukla",
   greeting: "Hi, I’m Kartik.",
   siteDescription:
-    "Kartik Shukla — Product Engineer (AI & Full-Stack) building real-time voice AI, fast full-stack products, and resilient backend infrastructure.",
+    "Kartik Shukla, Product Engineer (AI & Full-Stack) in Mumbai building real-time voice AI, fast full-stack products, and resilient backend systems.",
   locationLine: "Mumbai, India",
   email: "kartiksshukla04@gmail.com",
   resumeUrl: "/Kartik_Shukla_Resume.pdf",
@@ -83,8 +83,7 @@ export const PROFILE = {
     "Drawn to low-latency pipelines, AI apps that actually feel fast, and backends built for messy, real-world traffic.",
   toolsLead:
     "**TypeScript & Python** (Next.js, React, FastAPI, Django) · PostgreSQL/Supabase, SQLite, Docker, AWS (EC2, S3) · WebSockets, WebRTC, Twilio Media Streams, S2S Voice AI, WebLLM/WebGPU, Web Crypto.",
-  colophon:
-    "Kartik Shukla · Static Astro & MDX, vanilla CSS, zero runtime bloat. No cards, no tracking.",
+  colophon: "Kartik Shukla",
 } as const;
 
 export const FEATURED_WORK: FeaturedWorkItem[] = [

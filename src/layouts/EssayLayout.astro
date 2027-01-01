@@ -47,7 +47,13 @@ if (kickerSuffix) kickerParts.push(kickerSuffix);
 const kicker = kickerParts.join(" · ");
 ---
 
-<BaseLayout title={`${title} — ${PROFILE.name}`} description={description}>
+<BaseLayout
+  title={`${title} · ${PROFILE.name}`}
+  description={description}
+  ogType="article"
+  articleHeadline={title}
+  articleYear={year}
+>
   <main id="main" class="page">
     <a class="essay-back" href="/writing">← All writing</a>
 
