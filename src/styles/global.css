@@ -3104,9 +3104,10 @@ figure {
 .contact-chibi-caption {
   margin: 0.5rem 0 0;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.74rem;
+  font-weight: 500;
   line-height: 1.45;
-  color: var(--muted);
+  color: var(--ink-soft);
 }
 
 .contact-body .closing-cta {
@@ -3147,10 +3148,11 @@ figure {
 
 .contact-label {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: 0.73rem;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--ink-soft);
 }
 
 .contact-input {
@@ -3158,11 +3160,11 @@ figure {
   width: 100%;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--rule-strong);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 32%, transparent);
   border-radius: 0;
-  padding: 0.4rem 0 0.48rem;
+  padding: 0.42rem 0 0.5rem;
   font-family: var(--font-serif);
-  font-size: 0.98rem;
+  font-size: 1rem;
   line-height: 1.5;
   color: var(--ink);
   transition: border-color 160ms ease, box-shadow 160ms ease;
@@ -3170,7 +3172,7 @@ figure {
 
 .contact-input::placeholder {
   color: var(--muted);
-  opacity: 0.62;
+  opacity: 0.84;
 }
 
 .contact-input:hover {
@@ -3202,9 +3204,10 @@ figure {
 }
 
 .contact-field-err {
-  margin: 0.1rem 0 0;
+  margin: 0.12rem 0 0;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
+  font-weight: 500;
   line-height: 1.4;
   color: var(--accent);
 }
@@ -3217,8 +3220,8 @@ figure {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.6rem 1.35rem;
-  margin-top: 0.15rem;
+  gap: 0.65rem 1.4rem;
+  margin-top: 0.2rem;
 }
 
 .contact-submit,
@@ -3226,17 +3229,18 @@ figure {
   appearance: none;
   background: transparent;
   border: 0;
-  padding: 0 0 0.14rem;
+  padding: 0 0 0.16rem;
   margin: 0;
   font-family: var(--font-mono);
+  font-weight: 500;
   cursor: pointer;
   transition: color 150ms ease, border-color 150ms ease, opacity 150ms ease;
 }
 
 .contact-submit {
-  font-size: 0.78rem;
+  font-size: 0.85rem;
   color: var(--ink);
-  border-bottom: 1px solid var(--ink);
+  border-bottom: 1.5px solid var(--ink);
 }
 
 .contact-submit:hover,
@@ -3251,23 +3255,24 @@ figure {
 }
 
 .contact-reset {
-  font-size: 0.74rem;
-  color: var(--muted);
-  border-bottom: 1px solid var(--rule-strong);
+  font-size: 0.8rem;
+  color: var(--ink);
+  border-bottom: 1px solid var(--ink-soft);
 }
 
 .contact-reset:hover,
 .contact-reset:focus-visible {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
 
 .contact-status {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.82rem;
+  font-weight: 500;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--ink-soft);
 }
 
 .contact-status:empty {

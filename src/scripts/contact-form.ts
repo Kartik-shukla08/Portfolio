@@ -387,12 +387,18 @@ export function initContactForm(): void {
         }),
       });
 
-      let data: { ok?: boolean; error?: string; mode?: string } = {};
+      let data: {
+        ok?: boolean;
+        error?: string;
+        mode?: string;
+        reply?: string | null;
+      } = {};
       try {
         data = (await res.json()) as {
           ok?: boolean;
           error?: string;
           mode?: string;
+          reply?: string | null;
         };
       } catch {
         data = {};
@@ -412,7 +418,14 @@ export function initContactForm(): void {
       if (submitBtn) submitBtn.hidden = true;
       if (resetBtn) resetBtn.hidden = false;
 
-      if (data.mode === "dev-preview") {
+      const dynamicReply =
+        typeof data.reply === "string" && data.reply.trim()
+          ? data.reply.trim()
+          : null;
+
+      if (dynamicReply) {
+        setStatus(dynamicReply, "success");
+      } else if (data.mode === "dev-preview") {
         setStatus(
           "Sent (local preview; add CONTACT_SCRIPT_URL to save to Google Sheets & Gmail).",
           "success"

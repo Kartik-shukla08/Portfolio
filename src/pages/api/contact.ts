@@ -1,4 +1,5 @@
 import type { APIRoute } from "astro";
+import { classifyAndPickReply } from "../../data/contactReplies";
 
 // Keep all HTML pages 100% static CDN; ONLY this endpoint runs as a Vercel Serverless Function
 export const prerender = false;
@@ -88,6 +89,11 @@ export const POST: APIRoute = async ({ request }) => {
     import.meta.env.CONTACT_SHARED_SECRET ||
     ""
   ).trim();
+  const geminiApiKey = (
+    process.env.GEMINI_API_KEY ||
+    import.meta.env.GEMINI_API_KEY ||
+    ""
+  ).trim();
 
   // 4. Local dev preview fallback before CONTACT_SCRIPT_URL is wired up
   if (!scriptUrl) {
@@ -98,8 +104,13 @@ export const POST: APIRoute = async ({ request }) => {
         email,
         message,
       });
-      await new Promise((r) => setTimeout(r, 320));
-      return json({ ok: true, mode: "dev-preview" }, 200);
+      const reply = await classifyAndPickReply({
+        name,
+        email,
+        message,
+        apiKey: geminiApiKey,
+      });
+      return json({ ok: true, mode: "dev-preview", reply }, 200);
     }
 
     return json(
@@ -112,54 +123,78 @@ export const POST: APIRoute = async ({ request }) => {
     );
   }
 
-  // 5. Forward server-to-server to Google Apps Script (hides URL from client DevTools)
-  try {
-    const originHeader = request.headers.get("origin") || "portfolio";
-    const upstream = await fetch(scriptUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "text/plain;charset=utf-8",
-      },
-      redirect: "follow",
-      body: JSON.stringify({
-        name,
-        email,
-        message,
-        source: originHeader,
-        secret: sharedSecret,
-      }),
-    });
+  // 5. Run Google Apps Script delivery and Gemini Decisions classification in parallel
+  //    (0 ms extra wait time; delivery confirmation is still required before 200 OK)
+  const originHeader = request.headers.get("origin") || "portfolio";
 
-    const rawText = await upstream.text();
-    let parsed: { ok?: boolean; error?: string } = {};
+  const forwardToAppsScript = async (): Promise<{
+    ok: boolean;
+    status: number;
+    error?: string;
+  }> => {
     try {
-      parsed = JSON.parse(rawText) as { ok?: boolean; error?: string };
-    } catch {
-      parsed = {};
-    }
+      const upstream = await fetch(scriptUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8",
+        },
+        redirect: "follow",
+        body: JSON.stringify({
+          name,
+          email,
+          message,
+          source: originHeader,
+          secret: sharedSecret,
+        }),
+      });
 
-    if (!upstream.ok || parsed.ok !== true) {
-      console.error("[contact:upstream-error]", upstream.status, rawText.slice(0, 300));
-      return json(
-        {
+      const rawText = await upstream.text();
+      let parsed: { ok?: boolean; error?: string } = {};
+      try {
+        parsed = JSON.parse(rawText) as { ok?: boolean; error?: string };
+      } catch {
+        parsed = {};
+      }
+
+      if (!upstream.ok || parsed.ok !== true) {
+        console.error(
+          "[contact:upstream-error]",
+          upstream.status,
+          rawText.slice(0, 300)
+        );
+        return {
           ok: false,
+          status: 502,
           error:
             "Couldn’t deliver right now. Please email kartiksshukla04@gmail.com directly.",
-        },
-        502
-      );
-    }
+        };
+      }
 
-    return json({ ok: true, mode: "live" }, 200);
-  } catch (err) {
-    console.error("[contact:fetch-failed]", err);
-    return json(
-      {
+      return { ok: true, status: 200 };
+    } catch (err) {
+      console.error("[contact:fetch-failed]", err);
+      return {
         ok: false,
+        status: 502,
         error:
           "Couldn’t reach the inbox right now. Please email kartiksshukla04@gmail.com directly.",
-      },
-      502
-    );
+      };
+    }
+  };
+
+  const [delivery, reply] = await Promise.all([
+    forwardToAppsScript(),
+    classifyAndPickReply({
+      name,
+      email,
+      message,
+      apiKey: geminiApiKey,
+    }),
+  ]);
+
+  if (!delivery.ok) {
+    return json({ ok: false, error: delivery.error }, delivery.status);
   }
+
+  return json({ ok: true, mode: "live", reply }, 200);
 };
