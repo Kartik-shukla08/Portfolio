@@ -10,6 +10,7 @@ import { readLivePalette } from "./theme-palette";
 
 const TILE = 160;
 const DISSOLVE_MS = 360;
+const THUMBS_UP_HOLD_MS = 5000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 const BAYER_4X4 = [
@@ -70,8 +71,16 @@ function initContactChibi(): ContactChibiController {
   let inkRgb: [number, number, number] = getInkRgb();
   let animStart = 0;
   let rafId = 0;
+  let revertTimer: number | null = null;
   let loaded = false;
   let desiredFrame = 0;
+
+  function clearRevertTimer(): void {
+    if (revertTimer !== null) {
+      window.clearTimeout(revertTimer);
+      revertTimer = null;
+    }
+  }
 
   function renderSolid(frameIdx: number): void {
     if (!ctx) return;
@@ -214,10 +223,27 @@ function initContactChibi(): ContactChibiController {
     loadSprite();
   }
 
+  window.addEventListener("pagehide", () => {
+    clearRevertTimer();
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  });
+
   return {
     setState: (state) => {
       loadSprite();
-      transitionTo(state === "sent" ? 1 : 0);
+      clearRevertTimer();
+      if (state === "sent") {
+        transitionTo(1);
+        revertTimer = window.setTimeout(() => {
+          revertTimer = null;
+          transitionTo(0);
+        }, THUMBS_UP_HOLD_MS);
+      } else {
+        transitionTo(0);
+      }
     },
   };
 }
